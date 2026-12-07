@@ -1,9 +1,11 @@
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { entryPatchSchema, paymentInputSchema, type Side } from '@shaadi/core';
 import { canAddPayments, canCreateEntry, canEditEntry, canSeeEntry, columnAccess } from '@shaadi/permissions';
 import { store } from '../store';
 import { membersByIds, withWedding, type WVars, type WeddingCtx } from '../context';
-import { entryCtx, loadEntries, loadPayments, logActivity, projectEntry, syncExpenseStatus } from '../data';
+import { canAddReceipts, canDeleteReceipt, canSeeReceipts, entryCtx, loadAttachments, loadEntries, loadPayments, logActivity, projectEntry, syncExpenseStatus } from '../data';
+import { files, MAX_FILE_BYTES, sniffType } from '../files';
 import { ApiError, forbidden, notFound, parseBody } from '../lib';
 import { validateEntryWrite } from './sections';
 
@@ -22,8 +24,9 @@ function visibleEntry(w: WeddingCtx, entryId: string) {
 function fullDTO(w: WeddingCtx, entryId: string) {
   const { e, acc } = visibleEntry(w, entryId);
   const payments = loadPayments([e.id]);
-  const members = membersByIds([...new Set([e.createdBy, ...payments.map((p) => p.paidBy)])]);
-  return projectEntry(w, acc, e, members, payments);
+  const attachments = loadAttachments(e.id);
+  const members = membersByIds([...new Set([e.createdBy, ...payments.map((p) => p.paidBy), ...attachments.map((a) => a.uploadedBy)])]);
+  return projectEntry(w, acc, e, members, payments, attachments);
 }
 
 entryRoutes.get('/:eid', (c) => c.json(fullDTO(c.get('w'), c.req.param('eid'))));
@@ -161,5 +164,75 @@ entryRoutes.delete('/payments/:pid', async (c) => {
     syncExpenseStatus(tx, e.id);
     logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'payment', entityId: p.id, sectionId: s.id, action: 'delete', summary: `${w.member.name} removed a payment from "${e.title}"`, meta: { ...entryCtx(e), entryId: e.id } });
   });
+  return c.json(fullDTO(w, e.id));
+});
+
+// ── receipts ────────────────────────────────────────────────────────────────
+const MAX_PER_ENTRY = 20;
+
+/** Keeps a readable name for display; never used as a path. */
+function cleanName(raw: unknown, ext: string) {
+  const base = typeof raw === 'string' ? raw.split(/[\\/]/).pop()! : '';
+  // eslint-disable-next-line no-control-regex
+  const name = base.replace(/[\u0000-\u001f\u007f"<>]/g, '').trim().slice(0, 100);
+  return name || `receipt.${ext}`;
+}
+
+/** multipart/form-data: `file` (photo or PDF, up to 10 MB), optional `paymentId`. */
+entryRoutes.post(
+  '/:eid/attachments',
+  bodyLimit({ maxSize: MAX_FILE_BYTES + 64 * 1024, onError: () => { throw new ApiError(413, 'file_too_large', 'That file is too big — the limit is 10 MB'); } }),
+  async (c) => {
+    const w = c.get('w');
+    const { e, acc, s } = visibleEntry(w, c.req.param('eid'));
+    if (!canAddReceipts(w, acc, entryCtx(e))) throw forbidden('receipt_forbidden', `You can't add receipts in ${s.name}`);
+
+    const form = await c.req.parseBody().catch(() => null);
+    const file = form?.file;
+    if (!(file instanceof File)) throw new ApiError(422, 'no_file', 'Choose a photo or PDF to upload');
+    if (file.size > MAX_FILE_BYTES) throw new ApiError(413, 'file_too_large', 'That file is too big — the limit is 10 MB');
+    if (file.size === 0) throw new ApiError(422, 'empty_file', 'That file is empty');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const type = sniffType(bytes);
+    if (!type) throw new ApiError(415, 'unsupported_file', 'Only photos (JPG, PNG, WebP, HEIC) and PDFs can be uploaded');
+
+    const paymentId = typeof form?.paymentId === 'string' && form.paymentId ? form.paymentId : null;
+    if (paymentId) {
+      const p = store.get('payments', paymentId);
+      if (!p || p.entryId !== e.id || p.deletedAt) throw new ApiError(422, 'bad_payment', 'Payment not found');
+    }
+
+    const row = await store.tx((tx) => {
+      // Counted inside the tx so parallel uploads can't go past the limit
+      if (loadAttachments(e.id).length >= MAX_PER_ENTRY) throw new ApiError(409, 'too_many_files', `An entry can have up to ${MAX_PER_ENTRY} receipts`);
+      const a = tx.insert('attachments', { weddingId: w.wedding.id, entryId: e.id, paymentId, fileName: cleanName(file.name, type.ext), mimeType: type.mime, size: bytes.length, uploadedBy: w.member.id });
+      logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'attachment', entityId: a.id, sectionId: s.id, action: 'create', summary: `${w.member.name} added a receipt to "${e.title}"`, meta: { ...entryCtx(e), entryId: e.id } });
+      return a;
+    });
+    try {
+      await files.put(row.id, bytes);
+    } catch (err) {
+      // No file, no row: don't leave a receipt that can't be opened
+      await store.tx((tx) => tx.remove('attachments', row.id)).catch(() => {});
+      throw err;
+    }
+    return c.json(fullDTO(w, e.id), 201);
+  },
+);
+
+entryRoutes.delete('/attachments/:aid', async (c) => {
+  const w = c.get('w');
+  const a = store.get('attachments', c.req.param('aid'));
+  if (!a || a.weddingId !== w.wedding.id || a.deletedAt) throw notFound('Receipt not found');
+  const { e, acc, s } = visibleEntry(w, a.entryId);
+  if (!canSeeReceipts(w, acc, entryCtx(e))) throw notFound('Receipt not found');
+  if (!canDeleteReceipt(w, acc, entryCtx(e), a)) throw forbidden('receipt_forbidden', 'Only the person who added it or a manager can delete this');
+  await store.tx((tx) => {
+    if (store.get('attachments', a.id)?.deletedAt) throw notFound('Receipt not found');
+    tx.update('attachments', a.id, { deletedAt: new Date() });
+    logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'attachment', entityId: a.id, sectionId: s.id, action: 'delete', summary: `${w.member.name} removed a receipt from "${e.title}"`, meta: { ...entryCtx(e), entryId: e.id } });
+  });
+  // The row stays for the activity log; the file itself is gone
+  await files.remove(a.id);
   return c.json(fullDTO(w, e.id));
 });

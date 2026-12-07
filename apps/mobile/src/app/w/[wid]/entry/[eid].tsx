@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Alert, Platform, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { EntryForm } from '../../../../components/EntryForm';
+import { openReceipt, Receipts } from '../../../../components/Receipts';
 import { BudgetBar, LoadingScreen, useToast } from '../../../../components/motion';
 import { Button, Card, Divider, ErrorNote, IconButton, Money, Pill, Row, Screen, SidePill, StatusPill, T } from '../../../../components/ui';
 import { fmtDate, useMe } from '../../../../lib/hooks';
@@ -42,6 +43,7 @@ export default function EntryScreen() {
   const extraCols = s?.columns.filter((col) => !col.isSystem && e.data[col.key] != null && e.data[col.key] !== '') ?? [];
   const canApprove = isOwnerish || (isSideAdmin && s?.access.level === 'manage');
   const labelOf = (key: string) => s?.columns.find((x) => x.key === key)?.label ?? key;
+  const refresh = async () => (await q.refetch()).data;
 
   if (editing && s) {
     return (
@@ -180,6 +182,13 @@ export default function EntryScreen() {
                       {fmtDate(p.paidOn)} · {MODE[p.mode]} · by {p.paidByName ?? 'someone'}
                     </T>
                   </View>
+                  {e.attachments?.some((a) => a.paymentId === p.id) ? (
+                    <IconButton
+                      icon="paperclip"
+                      label="Open receipt"
+                      onPress={() => void openReceipt(e.attachments!.find((a) => a.paymentId === p.id)!, refresh).catch((err: Error) => toast(err.message, 'error'))}
+                    />
+                  ) : null}
                   {p.approvalStatus === 'pending' ? <Pill text="Waiting approval" color={c.marigoldDeep} small /> : null}
                   {p.approvalStatus === 'rejected' ? <Pill text="Rejected" color={c.sindoor} small /> : null}
                 </Row>
@@ -194,6 +203,8 @@ export default function EntryScreen() {
           ))}
         </View>
       ) : null}
+
+      <Receipts wid={wid} entry={e} refresh={refresh} />
     </Screen>
   );
 }

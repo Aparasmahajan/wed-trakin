@@ -89,14 +89,16 @@ function refresh(): Promise<boolean> {
 }
 
 async function send(method: string, path: string, body: unknown) {
+  // FormData (file uploads) sets its own multipart content type
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   try {
     return await fetch(`${API_URL}/v1${path}`, {
       method,
       headers: {
-        'content-type': 'application/json',
+        ...(isForm ? {} : { 'content-type': 'application/json' }),
         ...(tokens ? { authorization: `Bearer ${tokens.token}` } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, 'offline', "Can't reach the server — check your internet");
@@ -125,3 +127,6 @@ export const post = <T>(p: string, b?: unknown) => api<T>('POST', p, b ?? {});
 export const patch = <T>(p: string, b: unknown) => api<T>('PATCH', p, b);
 export const put = <T>(p: string, b: unknown) => api<T>('PUT', p, b);
 export const del = <T>(p: string) => api<T>('DELETE', p);
+export const upload = <T>(p: string, form: FormData) => api<T>('POST', p, form);
+/** Full address of a file link the API returned (they start with /v1/…). */
+export const fileUrl = (path: string) => `${API_URL}${path}`;

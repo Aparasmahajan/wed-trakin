@@ -531,3 +531,108 @@ describe('invite links: single use, 7 days, only for the invited number', () => 
     expect(new Date(k.inviteExpiresAt).getTime()).toBeGreaterThan(Date.now() + 6 * 24 * 3600 * 1000);
   });
 });
+
+describe('receipts', () => {
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
+  const PDF = new TextEncoder().encode('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF');
+
+  async function upload(token: string, entryId: string, bytes: Uint8Array, name = 'bill.jpg', type = 'image/jpeg', extra: Record<string, string> = {}) {
+    const fd = new FormData();
+    fd.append('file', new File([bytes as BlobPart], name, { type }));
+    for (const [k, v] of Object.entries(extra)) fd.append(k, v);
+    const res = await app.request(`/v1/weddings/${wid}/entries/${entryId}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: fd });
+    return { status: res.status, json: (await res.json()) as any };
+  }
+  const fetchFile = (url: string) => app.request(url);
+
+  let groomDecor: string;
+  beforeAll(async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Phoolwala bill', side: 'groom', finalAmount: 20_000_00 });
+    groomDecor = e.json.id;
+  });
+
+  it('owner uploads a photo and a PDF; links open the file with safe headers', async () => {
+    const r = await upload(owner, groomDecor, JPEG, '../../etc/<bill>.jpg');
+    expect(r.status).toBe(201);
+    expect(r.json.attachments).toHaveLength(1);
+    const a = r.json.attachments[0];
+    expect(a).toMatchObject({ mimeType: 'image/jpeg', size: JPEG.length, uploadedByName: 'Priya', canDelete: true });
+    expect(a.fileName).toBe('bill.jpg');
+    const f = await fetchFile(a.url);
+    expect(f.status).toBe(200);
+    expect(f.headers.get('content-type')).toBe('image/jpeg');
+    expect(f.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(new Uint8Array(await f.arrayBuffer())).toEqual(JPEG);
+
+    const p = await upload(owner, groomDecor, PDF, 'quote.pdf', 'application/pdf');
+    expect(p.json.attachments.map((x: any) => x.mimeType)).toEqual(['image/jpeg', 'application/pdf']);
+  });
+
+  it('links are signed and expire', async () => {
+    const e = await call(owner, 'GET', `/weddings/${wid}/entries/${groomDecor}`);
+    const url: string = e.json.attachments[0].url;
+    expect((await fetchFile(url.replace(/sig=[^&]+/, 'sig=forged'))).status).toBe(404);
+    const id = url.split('/files/')[1]!.split('?')[0]!;
+    const { signedPath } = await import('../src/files');
+    expect((await fetchFile(`/v1${signedPath(id, Date.now() - 60 * 60 * 1000)}`)).status).toBe(404);
+    // A signature for one file doesn't open another
+    const other = e.json.attachments[1].id;
+    expect((await fetchFile(url.replace(id, other))).status).toBe(404);
+  });
+
+  it('only real photos and PDFs are accepted, whatever the name says; 10 MB limit', async () => {
+    const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+    const bad = await upload(owner, groomDecor, html, 'bill.jpg', 'image/jpeg');
+    expect(bad.status).toBe(415);
+    const empty = await upload(owner, groomDecor, new Uint8Array(0));
+    expect(empty.status).toBe(422);
+    const big = new Uint8Array(10 * 1024 * 1024 + 1);
+    big.set(JPEG.subarray(0, 4));
+    expect((await upload(owner, groomDecor, big)).status).toBe(413);
+    expect((await upload(owner, groomDecor, JPEG, 'x.jpg', 'image/jpeg', { paymentId: '00000000-0000-4000-8000-000000000000' })).status).toBe(422);
+  });
+
+  it('receipts follow the money: Vikram (no money) neither sees nor adds them', async () => {
+    const v = await call(vikram, 'GET', `/weddings/${wid}/entries/${groomDecor}`);
+    expect(v.status).toBe(200);
+    expect(v.json.attachments).toBeUndefined();
+    expect(v.json.canAttach).toBeUndefined();
+    expect((await upload(vikram, groomDecor, JPEG)).status).toBe(403);
+    const feed = await call(vikram, 'GET', `/weddings/${wid}/activity`);
+    expect(feed.json.some((a: any) => a.summary.includes('receipt'))).toBe(false);
+    const o = await call(owner, 'GET', `/weddings/${wid}/activity`);
+    expect(o.json.some((a: any) => a.summary.includes('added a receipt'))).toBe(true);
+  });
+
+  it('a side admin sees and adds receipts on their side, never on the other side', async () => {
+    const g = await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${groomDecor}`);
+    expect(g.json.attachments.length).toBe(2);
+    expect(g.json.canAttach).toBe(true);
+    const bride = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Bride stage', side: 'bride', finalAmount: 10_000_00 });
+    const up = await upload(owner, bride.json.id, JPEG);
+    expect((await upload(groomAdmin, bride.json.id, JPEG)).status).toBe(404);
+    expect((await call(groomAdmin, 'DELETE', `/weddings/${wid}/entries/attachments/${up.json.attachments[0].id}`)).status).toBe(404);
+  });
+
+  it('delete: the uploader or a manager; the file is gone afterwards', async () => {
+    const mine = await upload(groomAdmin, groomDecor, JPEG, 'advance.jpg');
+    const att = mine.json.attachments.find((a: any) => a.fileName === 'advance.jpg');
+    expect(att.canDelete).toBe(true);
+    // The groom admin manages Decor, so can also remove the owner's receipt…
+    const ownersOne = mine.json.attachments.find((a: any) => a.uploadedByName === 'Priya');
+    expect(ownersOne.canDelete).toBe(true);
+    // …and deletes their own
+    const d = await call(groomAdmin, 'DELETE', `/weddings/${wid}/entries/attachments/${att.id}`);
+    expect(d.status).toBe(200);
+    expect(d.json.attachments.some((a: any) => a.id === att.id)).toBe(false);
+    expect((await fetchFile(att.url)).status).toBe(404);
+    expect((await call(groomAdmin, 'DELETE', `/weddings/${wid}/entries/attachments/${att.id}`)).status).toBe(404);
+  });
+
+  it('a receipt can be tied to one of the entry\'s payments', async () => {
+    const pay = await call(owner, 'POST', `/weddings/${wid}/entries/${groomDecor}/payments`, { amount: 1_000_00, paidOn: '2026-12-05', mode: 'upi' });
+    const r = await upload(owner, groomDecor, JPEG, 'upi.jpg', 'image/jpeg', { paymentId: pay.json.paymentId });
+    expect(r.status).toBe(201);
+    expect(r.json.attachments.find((a: any) => a.fileName === 'upi.jpg').paymentId).toBe(pay.json.paymentId);
+  });
+});

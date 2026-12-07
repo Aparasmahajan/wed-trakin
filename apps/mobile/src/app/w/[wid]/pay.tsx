@@ -1,11 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { PAYMENT_MODES, rupeesToPaise, SIDES, type PaymentMode, type Side } from '@shaadi/core';
 import { LoadingScreen, useCelebrate, useToast } from '../../../components/motion';
 import { AmountField, Button, Chips, Field, Money, Row, Screen, T } from '../../../components/ui';
 import { todayISO, useMe } from '../../../lib/hooks';
-import { useAddPayment, useEntry } from '../../../lib/query';
+import { useAddPayment, useEntry, useUploadReceipt } from '../../../lib/query';
+import { pickReceipt, receiptForm, type PickedFile } from '../../../lib/receipts';
 import { sideLabel } from '../../../lib/theme';
 
 const MODE_LABELS: Record<PaymentMode, string> = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank', cheque: 'Cheque' };
@@ -23,15 +24,26 @@ export default function Pay() {
   const [paidOn, setPaidOn] = useState(todayISO());
   const [fromSide, setFromSide] = useState<Side | null>(null);
   const [note, setNote] = useState('');
+  const [receipt, setReceipt] = useState<PickedFile | null>(null);
+  const uploadReceipt = useUploadReceipt(wid, eid);
 
   if (entry.isLoading || !entry.data) return <LoadingScreen />;
   const e = entry.data;
   const shownAmount = amount ?? (balance && balance > 0 ? String(balance / 100) : '');
   const defaultSide: Side = e.side && e.side !== 'shared' ? e.side : (me?.side ?? 'shared');
 
+  const pick = (source: 'camera' | 'library' | 'pdf') =>
+    pickReceipt(source)
+      .then((f) => f && setReceipt(f))
+      .catch((err: Error) => toast(err.message, 'error'));
+
   const save = async () => {
     try {
       const r = await add.mutateAsync({ amount: rupeesToPaise(shownAmount), mode, paidOn, fromSide: fromSide ?? defaultSide, note: note || undefined });
+      if (receipt) {
+        // The payment is saved either way; a failed upload can be retried from the entry
+        await uploadReceipt.mutateAsync(await receiptForm(receipt, r.paymentId)).catch((err: Error) => toast(`Payment saved, but the receipt didn't upload: ${err.message}`, 'error'));
+      }
       if (r.pending) toast('Sent for approval — it will count once approved');
       else if (r.status === 'paid') {
         celebrate({ x: 180, y: 160 });
@@ -65,7 +77,26 @@ export default function Pay() {
         <Chips options={SIDES} value={fromSide ?? defaultSide} onChange={setFromSide} labels={sideLabel} />
       </View>
       <Field label="Note (optional)" value={note} onChangeText={setNote} placeholder="e.g. advance, handed to Ramesh bhaiya" />
-      <Button title="Save payment" onPress={save} loading={add.isPending} disabled={!Number(shownAmount) || !/^\d{4}-\d{2}-\d{2}$/.test(paidOn)} />
+      {e.canAttach ? (
+        <View style={{ gap: 8 }}>
+          <T v="label">Receipt (optional)</T>
+          {receipt ? (
+            <Row gap={8}>
+              <T style={{ flex: 1 }} numberOfLines={1}>
+                📎 {receipt.name}
+              </T>
+              <Button title="Remove" small kind="ghost" onPress={() => setReceipt(null)} />
+            </Row>
+          ) : (
+            <Row gap={8} style={{ flexWrap: 'wrap' }}>
+              {Platform.OS !== 'web' ? <Button title="Take photo" small kind="secondary" icon="camera-outline" onPress={() => pick('camera')} /> : null}
+              <Button title={Platform.OS === 'web' ? 'Add photo' : 'From gallery'} small kind="secondary" icon="image-outline" onPress={() => pick('library')} />
+              <Button title="PDF" small kind="secondary" icon="file-pdf-box" onPress={() => pick('pdf')} />
+            </Row>
+          )}
+        </View>
+      ) : null}
+      <Button title="Save payment" onPress={save} loading={add.isPending || uploadReceipt.isPending} disabled={!Number(shownAmount) || !/^\d{4}-\d{2}-\d{2}$/.test(paidOn)} />
     </Screen>
   );
 }

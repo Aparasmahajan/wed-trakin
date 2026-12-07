@@ -20,7 +20,7 @@ import type {
   WeddingDTO,
   WeddingSummaryDTO,
 } from '@shaadi/core';
-import { del, get, patch, post, put } from './api';
+import { del, get, patch, post, put, upload } from './api';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -94,8 +94,28 @@ export function useDeleteEntry(w: string) {
 export function useAddPayment(w: string, e: string) {
   const inv = useInvalidateWedding(w);
   return useMutation({
-    mutationFn: (b: PaymentInput) => post<{ status: string; pending: boolean; entry: EntryDTO }>(`/weddings/${w}/entries/${e}/payments`, b),
+    mutationFn: (b: PaymentInput) => post<{ paymentId: string; status: string; pending: boolean; entry: EntryDTO }>(`/weddings/${w}/entries/${e}/payments`, b),
     onSuccess: inv,
+  });
+}
+
+/** Uploads a receipt (FormData with `file`, optional `paymentId`); the server answers with the updated entry. */
+export function useUploadReceipt(w: string, e: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (form: FormData) => upload<EntryDTO>(`/weddings/${w}/entries/${e}/attachments`, form),
+    onSuccess: (entry) => {
+      qc.setQueryData(k.entry(w, e), entry);
+      void qc.invalidateQueries({ queryKey: k.activity(w) });
+    },
+  });
+}
+
+export function useDeleteReceipt(w: string, e: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => del<EntryDTO>(`/weddings/${w}/entries/attachments/${id}`),
+    onSuccess: (entry) => qc.setQueryData(k.entry(w, e), entry),
   });
 }
 

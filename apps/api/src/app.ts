@@ -5,6 +5,7 @@ import { logger } from 'hono/logger';
 import type { UserDTO } from '@shaadi/core';
 import { authRoutes, requireAuth, type AuthVars } from './auth';
 import { store, StoreError } from './store';
+import { checkSignature, files } from './files';
 import { ApiError } from './lib';
 import { entryRoutes } from './routes/entries';
 import { functionRoutes } from './routes/functions';
@@ -37,6 +38,31 @@ v1.get('/me', async (c) => {
   const u = store.get('users', c.get('userId'));
   if (!u) throw new ApiError(401, 'unauthenticated', 'Please log in');
   return c.json({ id: u.id, phone: u.phone, name: u.name } satisfies UserDTO);
+});
+
+/**
+ * Receipt files, opened through the signed link in the entry (no login header,
+ * so <img> and PDF viewers can load them). The link expires after 15 minutes.
+ */
+v1.get('/files/:aid', async (c) => {
+  const id = c.req.param('aid');
+  const gone = () => new ApiError(404, 'not_found', 'This link has expired — open the entry again');
+  if (!checkSignature(id, c.req.query('exp'), c.req.query('sig'))) throw gone();
+  const a = store.get('attachments', id);
+  const e = a && store.get('entries', a.entryId);
+  if (!a || a.deletedAt || !e || e.deletedAt) throw gone();
+  const bytes = await files.get(a.id);
+  if (!bytes) throw gone();
+  return c.body(bytes as Uint8Array<ArrayBuffer>, 200, {
+    'content-type': a.mimeType,
+    'content-length': String(bytes.length),
+    'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(a.fileName)}`,
+    // Never guess another type, never run anything
+    'x-content-type-options': 'nosniff',
+    'content-security-policy': a.mimeType === 'application/pdf' ? "default-src 'none'; object-src 'self'" : "default-src 'none'",
+    'cache-control': 'private, max-age=900',
+    'referrer-policy': 'no-referrer',
+  });
 });
 
 v1.route('/weddings', weddingRoutes);

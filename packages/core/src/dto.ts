@@ -169,7 +169,24 @@ export interface EntryDTO {
   notes?: string | null;
   data: Record<string, unknown>;
   payments?: PaymentDTO[];
+  /** Receipts and other files; only when the viewer can see payments */
+  attachments?: AttachmentDTO[];
+  /** Can this viewer upload receipts here? */
+  canAttach?: boolean;
   canEdit: boolean;
+}
+
+export interface AttachmentDTO {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  paymentId: string | null;
+  uploadedByName: string | null;
+  createdAt: string;
+  /** Signed link, valid ~15 minutes: absolute path under the API, e.g. /v1/files/… */
+  url: string;
+  canDelete: boolean;
 }
 
 export interface GrantDTO {

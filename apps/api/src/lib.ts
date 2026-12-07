@@ -4,7 +4,7 @@ import type { z } from 'zod';
 
 export class ApiError extends HTTPException {
   constructor(
-    status: 400 | 401 | 403 | 404 | 409 | 410 | 422 | 429,
+    status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 415 | 422 | 429,
     public code: string,
     message: string,
     public details?: unknown,

@@ -8,7 +8,10 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "backgroundColor": "#FBF6EE",
-    "ios": { "supportsTablet": true, "bundleIdentifier": "app.shaadiledger" },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.shaadiledger"
+    },
     "android": {
       "package": "app.shaadiledger",
       "adaptiveIcon": {
@@ -19,8 +22,26 @@
       },
       "predictiveBackGestureEnabled": false
     },
-    "web": { "favicon": "./assets/favicon.png", "bundler": "metro", "output": "single" },
-    "plugins": ["expo-router", "expo-secure-store", "expo-font"],
-    "experiments": { "typedRoutes": false }
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-font",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Shaadi Ledger needs your photos to attach receipts to expenses.",
+          "cameraPermission": "Shaadi Ledger uses the camera to photograph receipts.",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
   }
 }

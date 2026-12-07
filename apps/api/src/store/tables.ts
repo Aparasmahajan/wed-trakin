@@ -168,6 +168,21 @@ export interface GrantRow {
   createdAt: Date;
 }
 
+/** A receipt or other file on an entry (optionally tied to one payment). Bytes live in the FileStore. */
+export interface AttachmentRow {
+  id: string;
+  weddingId: string;
+  entryId: string;
+  paymentId: string | null;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  /** Member who uploaded it */
+  uploadedBy: string;
+  createdAt: Date;
+  deletedAt: Date | null;
+}
+
 /** Append-only audit trail. `meta` holds what's needed to filter visibility. */
 export interface ActivityRow {
   id: string;
@@ -196,6 +211,7 @@ export interface Tables {
   payments: PaymentRow;
   grants: GrantRow;
   activity: ActivityRow;
+  attachments: AttachmentRow;
 }
 export type TableName = keyof Tables;
 
@@ -345,6 +361,18 @@ export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
     diff: 'json',
     at: 'ts',
   },
+  attachments: {
+    id: 'str',
+    weddingId: 'str',
+    entryId: 'str',
+    paymentId: 'str',
+    fileName: 'str',
+    mimeType: 'str',
+    size: 'num',
+    uploadedBy: 'str',
+    createdAt: 'ts',
+    deletedAt: 'ts',
+  },
 };
 
 /** Values filled in on insert when not given (`id` is always generated if missing). */
@@ -391,4 +419,5 @@ export const DEFAULTS: { [T in TableName]: () => Partial<Tables[T]> } = {
   payments: () => ({ note: null, approvalStatus: 'auto', approvedBy: null, createdAt: new Date(), deletedAt: null }),
   grants: () => ({ scope: 'all', functionIds: null, columns: {}, createdAt: new Date() }),
   activity: () => ({ sectionId: null, meta: {}, diff: null, at: new Date() }),
+  attachments: () => ({ paymentId: null, createdAt: new Date(), deletedAt: null }),
 };

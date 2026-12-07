@@ -14,7 +14,7 @@ import { canManageMember, canSeeEntry, columnAccess, isOwnerish, isSideLocked } 
 import type { AuthVars } from '../auth';
 import { store, type TableName } from '../store';
 import { membersByIds, withWedding, type MemberRow, type WVars, type WeddingCtx, type WeddingRow } from '../context';
-import { entryCtx, loadEntries, logActivity, projectEntry, visibleEntries } from '../data';
+import { canSeeReceipts, entryCtx, loadEntries, logActivity, projectEntry, visibleEntries } from '../data';
 import { forbidden, parseBody } from '../lib';
 import { seedWedding } from '../seed';
 
@@ -210,10 +210,13 @@ weddingScoped.get('/activity', async (c) => {
     .map((a) => ({ a, actor: store.get('members', a.actorMemberId)?.name ?? 'Someone' }));
 
   const visible = rows.filter(({ a }) => {
-    if (a.entity === 'entry' || a.entity === 'payment') {
+    if (a.entity === 'entry' || a.entity === 'payment' || a.entity === 'attachment') {
       if (!a.sectionId) return false;
       const e = a.meta as { side?: Side; createdBy?: string; assigneeIds?: string[]; functionId?: string | null };
-      return canSeeEntry(w.ctx, w.access(a.sectionId), entryCtx({ side: e.side ?? 'shared', createdBy: e.createdBy ?? '', assigneeIds: e.assigneeIds ?? [], functionId: e.functionId ?? null }));
+      const acc = w.access(a.sectionId);
+      const ctx = entryCtx({ side: e.side ?? 'shared', createdBy: e.createdBy ?? '', assigneeIds: e.assigneeIds ?? [], functionId: e.functionId ?? null });
+      // Receipt news only for those who can see receipts
+      return a.entity === 'attachment' ? canSeeReceipts(w, acc, ctx) : canSeeEntry(w.ctx, acc, ctx);
     }
     if (a.entity === 'section' || a.entity === 'column') return !!a.sectionId && w.access(a.sectionId).level !== 'none';
     if (a.entity === 'member' || a.entity === 'grant') {

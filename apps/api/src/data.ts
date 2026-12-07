@@ -1,4 +1,4 @@
-import type { EntryDTO, PaymentDTO, SectionDTO } from '@shaadi/core';
+import type { AttachmentDTO, EntryDTO, PaymentDTO, SectionDTO } from '@shaadi/core';
 import {
   canAddPayments,
   canEditEntry,
@@ -8,7 +8,8 @@ import {
   type EntryCtx,
   type SectionAccess,
 } from '@shaadi/permissions';
-import { store, type EntryRow, type PaymentRow, type Tx } from './store';
+import { store, type AttachmentRow, type EntryRow, type PaymentRow, type Tx } from './store';
+import { signedPath } from './files';
 import type { MemberRow, SectionRow, WeddingCtx } from './context';
 
 export type { EntryRow };
@@ -20,6 +21,20 @@ export const entryCtx = (e: Pick<EntryRow, 'side' | 'createdBy' | 'assigneeIds' 
   assigneeIds: e.assigneeIds,
   functionId: e.functionId,
 });
+
+/**
+ * Receipts show amounts, so they follow the money: seen by whoever can see this
+ * entry's payments, added by whoever can record them.
+ */
+export const canSeeReceipts = (w: WeddingCtx, acc: SectionAccess, e: EntryCtx) => canSeeEntry(w.ctx, acc, e) && canSeePayments(acc);
+export const canAddReceipts = (w: WeddingCtx, acc: SectionAccess, e: EntryCtx) => canEditEntry(w.ctx, acc, e) && canAddPayments(acc);
+/** The uploader while they still may add receipts here, or a manager of the section. */
+export const canDeleteReceipt = (w: WeddingCtx, acc: SectionAccess, e: EntryCtx, a: Pick<AttachmentRow, 'uploadedBy'>) =>
+  (a.uploadedBy === w.member.id && canAddReceipts(w, acc, e)) || (acc.level === 'manage' && canSeeEntry(w.ctx, acc, e));
+
+export function loadAttachments(entryId: string) {
+  return store.find('attachments', (a) => a.entryId === entryId && !a.deletedAt).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+}
 
 const counted = (p: PaymentRow) => !p.deletedAt && (p.approvalStatus === 'auto' || p.approvalStatus === 'approved');
 
@@ -64,6 +79,7 @@ export function projectEntry(
   e: EntryWithPaid,
   members: Map<string, MemberRow>,
   payments?: PaymentRow[],
+  attachments?: AttachmentRow[],
 ): EntryDTO {
   const see = (k: string) => columnAccess(acc, k) !== 'hidden';
   const dto: EntryDTO = {
@@ -106,6 +122,22 @@ export function projectEntry(
           note: p.note,
         }),
       );
+  }
+  if (attachments && canSeeReceipts(w, acc, entryCtx(e))) {
+    dto.canAttach = canAddReceipts(w, acc, entryCtx(e));
+    dto.attachments = attachments.map(
+      (a): AttachmentDTO => ({
+        id: a.id,
+        fileName: a.fileName,
+        mimeType: a.mimeType,
+        size: a.size,
+        paymentId: a.paymentId,
+        uploadedByName: members.get(a.uploadedBy)?.name ?? null,
+        createdAt: a.createdAt.toISOString(),
+        url: `/v1${signedPath(a.id)}`,
+        canDelete: canDeleteReceipt(w, acc, entryCtx(e), a),
+      }),
+    );
   }
   return dto;
 }
@@ -159,7 +191,7 @@ export function logActivity(
   a: {
     weddingId: string;
     actor: string;
-    entity: 'entry' | 'payment' | 'section' | 'column' | 'member' | 'grant' | 'function' | 'wedding';
+    entity: 'entry' | 'payment' | 'attachment' | 'section' | 'column' | 'member' | 'grant' | 'function' | 'wedding';
     entityId: string;
     sectionId?: string | null;
     action: string;
