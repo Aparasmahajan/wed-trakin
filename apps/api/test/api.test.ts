@@ -636,3 +636,28 @@ describe('receipts', () => {
     expect(r.json.attachments.find((a: any) => a.fileName === 'upi.jpg').paymentId).toBe(pay.json.paymentId);
   });
 });
+
+describe('required columns', () => {
+  it('a required column must be filled on new entries, and cannot be cleared later', async () => {
+    const col = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/columns`, { label: 'Vendor phone', type: 'phone', required: true });
+    expect(col.status).toBe(201);
+    const missing = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Chaat counter' });
+    expect(missing.status).toBe(422);
+    expect(missing.json.error.code).toBe('required_missing');
+    expect(missing.json.error.message).toContain('Vendor phone');
+    expect((await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Chaat counter', data: { vendor_phone: '   ' } })).status).toBe(422);
+    const ok = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Chaat counter', data: { vendor_phone: '9876543210' } });
+    expect(ok.status).toBe(201);
+    const clear = await call(owner, 'PATCH', `/weddings/${wid}/entries/${ok.json.id}`, { version: ok.json.version, data: { vendor_phone: null } });
+    expect(clear.status).toBe(422);
+    // Editing other fields is fine
+    expect((await call(owner, 'PATCH', `/weddings/${wid}/entries/${ok.json.id}`, { version: ok.json.version, title: 'Chaat + golgappa' })).status).toBe(200);
+  });
+
+  it('entries made before the column became required can still be edited', async () => {
+    const old = await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/entries`, { title: 'Nath', side: 'bride' });
+    const col = await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/columns`, { label: 'Karat', type: 'text', required: true });
+    expect(col.status).toBe(201);
+    expect((await call(owner, 'PATCH', `/weddings/${wid}/entries/${old.json.id}`, { version: old.json.version, notes: 'from Nani' })).status).toBe(200);
+  });
+});

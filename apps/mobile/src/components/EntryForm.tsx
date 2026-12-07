@@ -56,6 +56,7 @@ export function EntryForm({
   const isExpense = section.type === 'expense';
   const isTask = section.type === 'task';
   const custom = section.columns.filter((x) => !x.isSystem);
+  const isBlank = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && !v.trim());
 
   const [title, setTitle] = useState(initial?.title ?? '');
   const [amount, setAmount] = useState(toRupees(initial?.finalAmount));
@@ -67,6 +68,9 @@ export function EntryForm({
   const [assignee, setAssignee] = useState<string>(initial?.assigneeIds?.[0] ?? 'none');
   const [notes, setNotes] = useState(initial?.notes ?? '');
   const [data, setData] = useState<Record<string, unknown>>(initial?.data ?? {});
+  // Same rule as the server: new entries need every required field you can write;
+  // edits only can't clear one (older entries may predate the rule)
+  const missingRequired = custom.filter((x) => x.required && x.access === 'write' && isBlank(data[x.key]) && (!initial || !isBlank(initial.data[x.key])));
   const [payNow, setPayNow] = useState(false);
   const [mode, setMode] = useState<PaymentMode>('upi');
   const [error, setError] = useState<string | null>(null);
@@ -154,7 +158,12 @@ export function EntryForm({
       ) : null}
 
       {error ? <T color={c.sindoor}>{error}</T> : null}
-      <Button title={submitLabel} onPress={submit} loading={busy} disabled={!title.trim() || !dueOk} />
+      {missingRequired.length ? (
+        <T v="small" soft>
+          * Needed before saving: {missingRequired.map((x) => x.label).join(', ')}
+        </T>
+      ) : null}
+      <Button title={submitLabel} onPress={submit} loading={busy} disabled={!title.trim() || !dueOk || missingRequired.length > 0} />
     </View>
   );
 }
@@ -162,11 +171,12 @@ export function EntryForm({
 function CustomField({ col, value, onChange }: { col: ColumnDTO; value: unknown; onChange: (v: unknown) => void }) {
   const c = useColors();
   const ro = col.access !== 'write';
+  const label = col.required && !ro ? `${col.label} *` : col.label;
   if (col.type === 'checkbox') {
     return (
       <Row>
         <T v="label" style={{ flex: 1 }}>
-          {col.label}
+          {label}
         </T>
         <Switch disabled={ro} value={value === true} onValueChange={onChange} trackColor={{ true: c.mehendi, false: c.line }} thumbColor={c.card} />
       </Row>
@@ -175,7 +185,7 @@ function CustomField({ col, value, onChange }: { col: ColumnDTO; value: unknown;
   if (col.type === 'select' && col.options) {
     return (
       <View style={{ gap: 8 }}>
-        <T v="label">{col.label}</T>
+        <T v="label">{label}</T>
         <Chips options={col.options} value={(value as string) ?? null} onChange={(v) => !ro && onChange(v)} />
       </View>
     );
@@ -183,14 +193,14 @@ function CustomField({ col, value, onChange }: { col: ColumnDTO; value: unknown;
   if (col.type === 'number' || col.type === 'currency') {
     const shown = value == null ? '' : col.type === 'currency' ? String(Number(value) / 100) : String(value);
     return col.type === 'currency' ? (
-      <AmountField label={col.label} value={shown} onChangeText={(t) => onChange(t ? rupeesToPaise(t) : null)} />
+      <AmountField label={label} value={shown} onChangeText={(t) => onChange(t ? rupeesToPaise(t) : null)} />
     ) : (
-      <Field label={col.label} value={shown} editable={!ro} keyboardType="numeric" onChangeText={(t) => onChange(t === '' ? null : Number(t.replace(/[^0-9.]/g, '')))} />
+      <Field label={label} value={shown} editable={!ro} keyboardType="numeric" onChangeText={(t) => onChange(t === '' ? null : Number(t.replace(/[^0-9.]/g, '')))} />
     );
   }
   return (
     <Field
-      label={col.label}
+      label={label}
       value={(value as string) ?? ''}
       editable={!ro}
       multiline={col.type === 'long_text'}

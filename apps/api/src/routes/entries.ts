@@ -36,7 +36,7 @@ entryRoutes.patch('/:eid', async (c) => {
   const { e, acc, s } = visibleEntry(w, c.req.param('eid'));
   if (!canEditEntry(w.ctx, acc, entryCtx(e))) throw forbidden('entry_forbidden', `You can only view ${s.name}`);
   const { version, ...body } = await parseBody(c, entryPatchSchema);
-  validateEntryWrite(w, s, acc, body);
+  validateEntryWrite(w, s, acc, body, e.data ?? {});
 
   // The entry must stay inside the editor's scope after the change
   const next = { side: body.side ?? e.side, assigneeIds: body.assigneeIds ?? e.assigneeIds, functionId: body.functionId !== undefined ? body.functionId : e.functionId };

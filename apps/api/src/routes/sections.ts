@@ -258,6 +258,8 @@ export function validateEntryWrite(
   s: SectionRow,
   acc: SectionAccess,
   body: Partial<z.infer<typeof entryInputSchema>>,
+  /** The entry's current custom values when editing; absent when creating */
+  current?: Record<string, unknown>,
 ) {
   const keys = Object.entries(FIELD_TO_COLUMN)
     .filter(([f]) => (body as Record<string, unknown>)[f] !== undefined)
@@ -288,6 +290,15 @@ export function validateEntryWrite(
       throw new ApiError(422, 'bad_assignee', 'Assignee not found');
     }
   }
+  // Required columns must end up filled — but only those this person can write,
+  // so nobody is blocked by a column they can't even see
+  const empty = (v: unknown) => v === null || v === undefined || (typeof v === 'string' && !v.trim());
+  const after = { ...(current ?? {}), ...(body.data ?? {}) };
+  const missing = [...custom.values()].filter(
+    (col) => col.required && columnAccess(acc, col.key) === 'write' && empty(after[col.key]) && (!current || (body.data !== undefined && col.key in body.data)),
+  );
+  if (missing.length) throw new ApiError(422, 'required_missing', `Please fill in: ${missing.map((m) => m.label).join(', ')}`, { columns: missing.map((m) => m.key) });
+
   for (const [k, v] of Object.entries(body.data ?? {})) {
     const col = custom.get(k)!;
     if (v === null) continue;
