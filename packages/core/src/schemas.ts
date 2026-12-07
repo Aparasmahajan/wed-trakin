@@ -33,6 +33,11 @@ export const verifyOtpSchema = z.object({
 
 export const refreshSchema = z.object({ refreshToken: z.string().min(20).max(200) });
 
+export const pushTokenSchema = z.object({
+  token: z.string().regex(/^Expo(nent)?PushToken\[[^\]]{10,200}\]$/, 'Not an Expo push token'),
+  platform: z.enum(['android', 'ios', 'web']),
+});
+
 export const createWeddingSchema = z.object({
   brideName: z.string().trim().min(1).max(60),
   groomName: z.string().trim().min(1).max(60),

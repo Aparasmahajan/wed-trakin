@@ -183,6 +183,22 @@ export interface AttachmentRow {
   deletedAt: Date | null;
 }
 
+/** An Expo push token for one logged-in device. Dropped when that session ends. */
+export interface PushTokenRow {
+  id: string;
+  userId: string;
+  sessionId: string;
+  token: string;
+  platform: string;
+  createdAt: Date;
+}
+
+/** Reminders already sent, so restarts don't send them twice. id = kind:entry:date:member */
+export interface SentReminderRow {
+  id: string;
+  at: Date;
+}
+
 /** Append-only audit trail. `meta` holds what's needed to filter visibility. */
 export interface ActivityRow {
   id: string;
@@ -212,6 +228,8 @@ export interface Tables {
   grants: GrantRow;
   activity: ActivityRow;
   attachments: AttachmentRow;
+  push_tokens: PushTokenRow;
+  sent_reminders: SentReminderRow;
 }
 export type TableName = keyof Tables;
 
@@ -373,6 +391,8 @@ export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
     createdAt: 'ts',
     deletedAt: 'ts',
   },
+  push_tokens: { id: 'str', userId: 'str', sessionId: 'str', token: 'str', platform: 'str', createdAt: 'ts' },
+  sent_reminders: { id: 'str', at: 'ts' },
 };
 
 /** Values filled in on insert when not given (`id` is always generated if missing). */
@@ -420,4 +440,6 @@ export const DEFAULTS: { [T in TableName]: () => Partial<Tables[T]> } = {
   grants: () => ({ scope: 'all', functionIds: null, columns: {}, createdAt: new Date() }),
   activity: () => ({ sectionId: null, meta: {}, diff: null, at: new Date() }),
   attachments: () => ({ paymentId: null, createdAt: new Date(), deletedAt: null }),
+  push_tokens: () => ({ platform: 'android', createdAt: new Date() }),
+  sent_reminders: () => ({ at: new Date() }),
 };

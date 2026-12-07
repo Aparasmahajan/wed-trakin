@@ -786,3 +786,98 @@ describe('paging', () => {
     expect(feed.json.nextCursor).toBeTruthy();
   });
 });
+
+describe('push notifications', () => {
+  let sender: import('../src/push').MemoryPushSender;
+  let push: typeof import('../src/push');
+  const tok = (name: string) => `ExponentPushToken[${name}-device-0001]`;
+  const sentTo = (name: string) => sender.sent.filter((m) => m.to === tok(name));
+
+  beforeAll(async () => {
+    push = await import('../src/push');
+    sender = new push.MemoryPushSender();
+    push.setPushSender(sender);
+    for (const [t, name] of [[owner, 'priya'], [groomAdmin, 'sharma'], [vikram, 'vikram']] as const) {
+      expect((await call(t, 'POST', '/auth/push-token', { token: tok(name), platform: 'android' })).status).toBe(200);
+    }
+  });
+
+  it('rejects things that are not Expo push tokens', async () => {
+    expect((await call(owner, 'POST', '/auth/push-token', { token: 'https://evil.example', platform: 'android' })).status).toBe(422);
+  });
+
+  it('assigning someone notifies them, but never about something they cannot see', async () => {
+    const people = (await call(owner, 'GET', `/weddings/${wid}/members`)).json;
+    const vik = people.find((m: any) => m.name === 'Vikram');
+    sender.sent = [];
+    const t = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Pick up marigolds', side: 'groom', assigneeIds: [vik.id] });
+    await push.flushPush();
+    expect(sentTo('vikram').map((m) => [m.title, m.body])).toEqual([['Priya assigned you', 'Pick up marigolds']]);
+    expect(sentTo('vikram')[0]!.data).toEqual({ weddingId: wid, entryId: t.json.id });
+    expect(sentTo('priya')).toEqual([]);
+
+    // A bride-side entry is invisible to groom-side Vikram, so no notification either
+    sender.sent = [];
+    await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Secret bride-side surprise', side: 'bride', assigneeIds: [vik.id] });
+    await push.flushPush();
+    expect(sentTo('vikram')).toEqual([]);
+
+    // Re-saving with the same assignees doesn't notify again
+    sender.sent = [];
+    await call(owner, 'PATCH', `/weddings/${wid}/entries/${t.json.id}`, { version: t.json.version, assigneeIds: [vik.id], title: 'Pick up 20kg marigolds' });
+    await push.flushPush();
+    expect(sender.sent).toEqual([]);
+  });
+
+  it('payments waiting for approval reach approvers who can see them, with the amount; the payer hears the decision', async () => {
+    const helperPhone = phone();
+    await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Leela', phone: helperPhone, role: 'member', side: 'groom', grants: [{ sectionId: decor, level: 'write', scope: 'side' }] });
+    const leela = await login(helperPhone, 'Leela');
+    await call(leela, 'POST', '/auth/push-token', { token: tok('leela'), platform: 'android' });
+    const e = await call(leela, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Tent advance', side: 'groom', finalAmount: 2_00_000_00 });
+    sender.sent = [];
+    const p = await call(leela, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 50_000_00, paidOn: '2026-12-03', mode: 'bank' });
+    expect(p.json.pending).toBe(true);
+    await push.flushPush();
+    expect(sentTo('priya').map((m) => m.body)).toEqual(['Leela recorded ₹50,000 on Tent advance']);
+    expect(sentTo('sharma').length).toBe(1); // groom side admin managing Decor
+    expect(sentTo('vikram')).toEqual([]); // helper, and no money
+    expect(sentTo('leela')).toEqual([]);
+
+    sender.sent = [];
+    await call(groomAdmin, 'POST', `/weddings/${wid}/entries/payments/${p.json.paymentId}/approve`);
+    await push.flushPush();
+    expect(sentTo('leela').map((m) => [m.title, m.body])).toEqual([['Payment approved', 'Mr Sharma approved your payment on Tent advance']]);
+  });
+
+  it('"due tomorrow" goes out once per person per day', async () => {
+    const people = (await call(owner, 'GET', `/weddings/${wid}/members`)).json;
+    const vik = people.find((m: any) => m.name === 'Vikram');
+    const tasks = (await call(owner, 'GET', `/weddings/${wid}/sections`)).json.find((s: any) => s.key === 'tasks').id;
+    const day = push.tomorrowIST();
+    await call(owner, 'POST', `/weddings/${wid}/sections/${tasks}/entries`, { title: 'Book dhol', side: 'groom', dueDate: day, assigneeIds: [vik.id] });
+    await push.flushPush();
+    sender.sent = [];
+    const r1 = await push.sendDueTomorrow();
+    expect(sentTo('vikram').map((m) => [m.title, m.body])).toContainEqual(['Due tomorrow', 'Book dhol']);
+    expect(r1.sent).toBeGreaterThan(0);
+    const r2 = await push.sendDueTomorrow();
+    expect(r2.sent).toBe(0);
+  });
+
+  it('logging out stops notifications to that phone; dead tokens are dropped', async () => {
+    const s = await loginOnly(phone(), 'Mohan');
+    await call(s.token, 'POST', '/auth/push-token', { token: tok('mohan'), platform: 'android' });
+    expect(store.find('push_tokens', (t) => t.token === tok('mohan')).length).toBe(1);
+    await call(s.token, 'POST', '/auth/logout');
+    expect(store.find('push_tokens', (t) => t.token === tok('mohan')).length).toBe(0);
+
+    // Expo says Vikram's app was uninstalled
+    push.setPushSender({ send: async (ms) => ms.map((m) => ({ token: m.to, ok: false, unregistered: m.to === tok('vikram') })) });
+    const vik = (await call(owner, 'GET', `/weddings/${wid}/members`)).json.find((m: any) => m.name === 'Vikram');
+    await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Garlands', side: 'groom', assigneeIds: [vik.id] });
+    await push.flushPush();
+    expect(store.find('push_tokens', (t) => t.token === tok('vikram')).length).toBe(0);
+    push.setPushSender(sender);
+  });
+});

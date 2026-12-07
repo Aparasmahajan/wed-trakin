@@ -10,6 +10,7 @@ import { useColorScheme } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { CelebrateProvider, LoadingScreen, ToastProvider } from '../components/motion';
 import { AuthProvider, useAuth } from '../lib/auth';
+import { usePush } from '../lib/push';
 import { queryClient } from '../lib/query';
 import { font, useColors } from '../lib/theme';
 
@@ -18,6 +19,7 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 function Navigator() {
   const { ready, user } = useAuth();
   const c = useColors();
+  usePush(!!user);
   if (!ready) return <LoadingScreen />;
   return (
     <Stack

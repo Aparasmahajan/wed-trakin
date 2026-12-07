@@ -2,6 +2,7 @@ import { serve } from '@hono/node-server';
 import { app } from './app';
 import { store, storeKind } from './store';
 import { purgeExpired } from './routes/trash';
+import { sendDueTomorrow } from './push';
 
 const port = Number(process.env.PORT ?? 8787);
 
@@ -20,3 +21,15 @@ const purge = () =>
     .catch((e) => console.error('Trash purge failed', e));
 void purge();
 setInterval(purge, HOURS_6).unref();
+
+// "Due tomorrow" reminders: checked every 30 minutes between 9 am and 9 pm India time.
+// Each reminder is recorded, so repeated checks (or restarts) never send it twice.
+const remind = () => {
+  const hourIST = new Date(Date.now() + 5.5 * 3600_000).getUTCHours();
+  if (hourIST < 9 || hourIST >= 21) return;
+  sendDueTomorrow()
+    .then((r) => r.sent && console.log(`🔔 Sent ${r.sent} due-tomorrow reminders`))
+    .catch((e) => console.error('Reminders failed', e));
+};
+remind();
+setInterval(remind, 30 * 60 * 1000).unref();

@@ -6,6 +6,7 @@ import { store } from '../store';
 import { membersByIds, withWedding, type WVars, type WeddingCtx } from '../context';
 import { canAddReceipts, canDeleteReceipt, canSeeReceipts, entryCtx, loadAttachments, loadEntries, loadPayments, logActivity, projectEntry, syncExpenseStatus } from '../data';
 import { files, MAX_FILE_BYTES, sniffType } from '../files';
+import { inBackground, notifyApprovalNeeded, notifyAssigned, notifyDecision } from '../push';
 import { ApiError, forbidden, notFound, parseBody } from '../lib';
 import { FIELD_TO_COLUMN, validateEntryWrite } from './sections';
 
@@ -80,6 +81,7 @@ entryRoutes.patch('/:eid', async (c) => {
     });
     return row;
   });
+  if (body.assigneeIds) inBackground(notifyAssigned(updated, w.member.id, e.assigneeIds));
   return c.json(fullDTO(w, updated.id));
 });
 
@@ -123,6 +125,7 @@ entryRoutes.post('/:eid/payments', async (c) => {
     });
     return { paymentId: p.id, status: after?.status ?? e.status };
   });
+  if (needsApproval) inBackground(notifyApprovalNeeded(e, body.amount, w.member.id));
   return c.json({ ...result, pending: needsApproval, entry: fullDTO(w, e.id) }, 201);
 });
 
@@ -148,6 +151,7 @@ for (const decision of ['approve', 'reject'] as const) {
       syncExpenseStatus(tx, e.id);
       logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'payment', entityId: p.id, sectionId: s.id, action: decision, summary: `${w.member.name} ${decision === 'approve' ? 'approved' : 'rejected'} a payment on "${e.title}"`, meta: { ...entryCtx(e), entryId: e.id } });
     });
+    inBackground(notifyDecision(e, p.paidBy, decision, w.member.id));
     return c.json(fullDTO(w, e.id));
   });
 }

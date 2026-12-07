@@ -38,6 +38,12 @@
           "cameraPermission": "Shaadi Ledger uses the camera to photograph receipts.",
           "microphonePermission": false
         }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#E8A33D"
+        }
       ]
     ],
     "experiments": {

@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { SignJWT, jwtVerify } from 'jose';
-import { refreshSchema, requestOtpSchema, verifyOtpSchema, type AuthTokensDTO, type SessionDTO, type UserDTO } from '@shaadi/core';
+import { pushTokenSchema, refreshSchema, requestOtpSchema, verifyOtpSchema, type AuthTokensDTO, type SessionDTO, type UserDTO } from '@shaadi/core';
 import { store, type SessionRow, type Tx } from './store';
 import { ApiError, notFound, parseBody } from './lib';
 
@@ -170,8 +170,27 @@ authRoutes.post('/refresh', async (c) => {
   return c.json(await tokens(result.userId, sid, result.refreshToken));
 });
 
+/** Ends sessions and forgets their phones' push tokens. */
+function revoke(tx: Tx, sessionIds: string[]) {
+  const ids = new Set(sessionIds);
+  for (const id of ids) tx.update('sessions', id, { revokedAt: new Date() });
+  for (const t of store.find('push_tokens', (t) => ids.has(t.sessionId))) tx.remove('push_tokens', t.id);
+}
+
 authRoutes.post('/logout', requireAuth, async (c) => {
-  await store.tx((tx) => tx.update('sessions', c.get('sessionId'), { revokedAt: new Date() }));
+  await store.tx((tx) => revoke(tx, [c.get('sessionId')]));
+  return c.json({ ok: true });
+});
+
+/** This device's Expo push token. One row per token: a phone that changes hands moves with its login. */
+authRoutes.post('/push-token', requireAuth, async (c) => {
+  const { token, platform } = await parseBody(c, pushTokenSchema);
+  await store.tx((tx) => {
+    const existing = store.findOne('push_tokens', (t) => t.token === token);
+    const values = { userId: c.get('userId'), sessionId: c.get('sessionId'), token, platform };
+    if (existing) tx.update('push_tokens', existing.id, values);
+    else tx.insert('push_tokens', values);
+  });
   return c.json({ ok: true });
 });
 
@@ -179,7 +198,7 @@ authRoutes.post('/logout', requireAuth, async (c) => {
 authRoutes.post('/logout-others', requireAuth, async (c) => {
   const n = await store.tx((tx) => {
     const others = store.find('sessions', (s) => s.userId === c.get('userId') && s.id !== c.get('sessionId') && isLive(s));
-    for (const s of others) tx.update('sessions', s.id, { revokedAt: new Date() });
+    revoke(tx, others.map((s) => s.id));
     return others.length;
   });
   return c.json({ ok: true, loggedOut: n });
@@ -196,6 +215,6 @@ authRoutes.get('/sessions', requireAuth, (c) => {
 authRoutes.delete('/sessions/:id', requireAuth, async (c) => {
   const s = store.get('sessions', c.req.param('id'));
   if (!isLive(s) || s.userId !== c.get('userId')) throw notFound('Session not found');
-  await store.tx((tx) => tx.update('sessions', s.id, { revokedAt: new Date() }));
+  await store.tx((tx) => revoke(tx, [s.id]));
   return c.json({ ok: true });
 });

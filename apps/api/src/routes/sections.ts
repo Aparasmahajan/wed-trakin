@@ -28,6 +28,7 @@ import { membersByIds, withWedding, type SectionRow, type WVars, type WeddingCtx
 import { entryCtx, loadEntries, logActivity, projectEntry, sectionDTO, visibleEntries } from '../data';
 import { ApiError, byKeyDesc, forbidden, notFound, paginate, parseBody, type PageKey } from '../lib';
 import { columnRows } from '../seed';
+import { inBackground, notifyAssigned } from '../push';
 
 /** Values of deleted columns live under this prefix; column keys always start with a letter. */
 export const ARCHIVED_PREFIX = '_deleted_';
@@ -353,5 +354,6 @@ sectionRoutes.post('/:sid/entries', async (c) => {
     return e;
   });
   const members = membersByIds([w.member.id]);
+  if (created.assigneeIds.length) inBackground(notifyAssigned(created, w.member.id));
   return c.json(projectEntry(w, acc, { ...created, paid: 0 }, members, []), 201);
 });
