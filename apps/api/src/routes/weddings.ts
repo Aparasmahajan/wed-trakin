@@ -3,6 +3,7 @@ import {
   createWeddingSchema,
   updateWeddingSchema,
   type ActivityDTO,
+  type Page,
   type DashboardDTO,
   type MemberDTO,
   type Side,
@@ -15,7 +16,7 @@ import type { AuthVars } from '../auth';
 import { store, type TableName } from '../store';
 import { membersByIds, withWedding, type MemberRow, type WVars, type WeddingCtx, type WeddingRow } from '../context';
 import { canSeeReceipts, entryCtx, loadEntries, logActivity, projectEntry, visibleEntries } from '../data';
-import { forbidden, parseBody } from '../lib';
+import { byKeyDesc, forbidden, paginate, parseBody, type PageKey } from '../lib';
 import { seedWedding } from '../seed';
 
 export const title = (w: Pick<WeddingRow, 'brideName' | 'groomName'>) => `${w.brideName} weds ${w.groomName}`;
@@ -203,15 +204,9 @@ weddingScoped.get('/my-tasks', async (c) => {
 
 weddingScoped.get('/activity', async (c) => {
   const w = c.get('w');
-  const rows = store
-    .find('activity', (a) => a.weddingId === w.wedding.id)
-    // Newest first; reverse() first so same-millisecond events keep their order
-    .reverse()
-    .sort((x, y) => y.at.getTime() - x.at.getTime())
-    .slice(0, 200)
-    .map((a) => ({ a, actor: store.get('members', a.actorMemberId)?.name ?? 'Someone' }));
+  const rows = store.find('activity', (a) => a.weddingId === w.wedding.id).sort((x, y) => byKeyDesc(activityKey(x), activityKey(y)));
 
-  const visible = rows.filter(({ a }) => {
+  const visible = (a: (typeof rows)[number]) => {
     if (a.entity === 'entry' || a.entity === 'payment' || a.entity === 'attachment') {
       if (!a.sectionId) return false;
       const e = a.meta as { side?: Side; createdBy?: string; assigneeIds?: string[]; functionId?: string | null };
@@ -229,13 +224,16 @@ weddingScoped.get('/activity', async (c) => {
       return m.side === w.member.side && (m.prevSide === undefined || m.prevSide === w.member.side);
     }
     return true;
-  });
-  return c.json(
-    visible.slice(0, 100).map(
-      ({ a, actor }): ActivityDTO => ({ id: a.id, actorName: actor, action: a.action, entity: a.entity, summary: a.summary, at: a.at.toISOString() }),
-    ),
-  );
+  };
+  const page = paginate(rows, activityKey, { cursor: c.req.query('cursor'), limit: c.req.query('limit') }, visible);
+  const dto: Page<ActivityDTO> = {
+    items: page.items.map((a): ActivityDTO => ({ id: a.id, actorName: store.get('members', a.actorMemberId)?.name ?? 'Someone', action: a.action, entity: a.entity, summary: a.summary, at: a.at.toISOString() })),
+    nextCursor: page.nextCursor,
+  };
+  return c.json(dto);
 });
+
+const activityKey = (a: { at: Date; id: string }): PageKey => ({ ms: a.at.getTime(), id: a.id });
 
 /**
  * Member list (names for pickers). Phones only for people you manage.

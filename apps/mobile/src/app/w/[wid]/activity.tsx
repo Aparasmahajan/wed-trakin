@@ -1,5 +1,5 @@
 import { Stack } from 'expo-router';
-import { FlatList, RefreshControl, View } from 'react-native';
+import { ActivityIndicator, FlatList, RefreshControl, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { LoadingScreen } from '../../../components/motion';
 import { Empty, Icon, Row, T } from '../../../components/ui';
@@ -29,6 +29,9 @@ export default function Activity() {
         style={{ backgroundColor: c.paper }}
         data={q.data ?? []}
         keyExtractor={(a) => a.id}
+        onEndReached={q.loadMore}
+        onEndReachedThreshold={0.5}
+        ListFooterComponent={q.isFetchingNextPage ? <ActivityIndicator color={c.marigold} style={{ padding: space.md }} /> : undefined}
         contentContainerStyle={{ padding: space.lg, gap: space.md, maxWidth: 760, width: '100%', alignSelf: 'center' }}
         refreshControl={<RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} tintColor={c.marigold} />}
         ListEmptyComponent={<Empty icon="history" title="Nothing yet" />}

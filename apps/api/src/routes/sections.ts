@@ -7,6 +7,8 @@ import {
   sectionPatchSchema,
   type ColumnDTO,
   type ColumnType,
+  type EntryDTO,
+  type Page,
   type SectionDetailDTO,
   type Side,
 } from '@shaadi/core';
@@ -24,7 +26,7 @@ import {
 import { store, type ColumnRow } from '../store';
 import { membersByIds, withWedding, type SectionRow, type WVars, type WeddingCtx } from '../context';
 import { entryCtx, loadEntries, logActivity, projectEntry, sectionDTO, visibleEntries } from '../data';
-import { ApiError, forbidden, notFound, parseBody } from '../lib';
+import { ApiError, byKeyDesc, forbidden, notFound, paginate, parseBody, type PageKey } from '../lib';
 import { columnRows } from '../seed';
 
 /** Values of deleted columns live under this prefix; column keys always start with a letter. */
@@ -228,8 +230,11 @@ sectionRoutes.get('/:sid/entries', async (c) => {
   if (q.function && columnAccess(acc, 'function_id') !== 'hidden') rows = rows.filter((e) => e.functionId === q.function);
   if (q.side && columnAccess(acc, 'side') !== 'hidden') rows = rows.filter((e) => e.side === q.side);
   if (q.status && columnAccess(acc, 'status') !== 'hidden') rows = rows.filter((e) => e.status === q.status);
-  const members = membersByIds([...new Set(rows.map((e) => e.createdBy))]);
-  return c.json(rows.map((e) => projectEntry(w, acc, e, members)));
+  const key = (e: { createdAt: Date; id: string }): PageKey => ({ ms: e.createdAt.getTime(), id: e.id });
+  const page = paginate(rows.sort((a, b) => byKeyDesc(key(a), key(b))), key, { cursor: q.cursor, limit: q.limit });
+  const members = membersByIds([...new Set(page.items.map((e) => e.createdBy))]);
+  const dto: Page<EntryDTO> = { items: page.items.map((e) => projectEntry(w, acc, e, members)), nextCursor: page.nextCursor };
+  return c.json(dto);
 });
 
 /** Maps API field names to column keys for permission checks. */

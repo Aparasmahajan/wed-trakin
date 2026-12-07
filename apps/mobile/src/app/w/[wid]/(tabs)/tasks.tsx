@@ -46,7 +46,8 @@ export default function Tasks() {
   const mine = useMyTasks(wid);
   const sections = useSections(wid);
   const taskSection = sections.data?.find((s) => s.type === 'task');
-  const all = useEntries(wid, taskSection?.id ?? '__none__');
+  // Grouping by function needs every task, so load all pages
+  const all = useEntries(wid, taskSection?.id ?? '__none__', { all: true });
   const fns = useFunctions(wid);
   const fnName = useMemo(() => new Map(fns.data?.map((f) => [f.id, f.name])), [fns.data]);
 

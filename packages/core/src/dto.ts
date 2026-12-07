@@ -234,3 +234,9 @@ export interface TrashDTO {
   deletedSections: Array<{ id: string; name: string; icon: string; color: string; deletedAt: string; purgeAt: string; deletedByName: string | null }>;
   deletedEntries: Array<{ id: string; sectionId: string; sectionName: string; title: string; deletedAt: string; purgeAt: string; deletedByName: string | null }>;
 }
+
+/** A page of a long list; pass `nextCursor` back as `?cursor=` for the next one. */
+export interface Page<T> {
+  items: T[];
+  nextCursor: string | null;
+}

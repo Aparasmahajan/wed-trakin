@@ -20,6 +20,12 @@ async function call(token: string | null, method: string, path: string, body?: u
   return { status: res.status, json };
 }
 
+/** GET a paged list and return just its items (first page) */
+async function getPage(token: string | null, method: string, path: string) {
+  const r = await call(token, method, path);
+  return { status: r.status, json: r.json.items as any[], nextCursor: r.json.nextCursor as string | null };
+}
+
 async function login(p: string, name: string) {
   const otp = await call(null, 'POST', '/auth/otp', { phone: p });
   const v = await call(null, 'POST', '/auth/verify', { phone: p, code: otp.json.devCode, name });
@@ -144,7 +150,7 @@ describe('expenses & privacy', () => {
   });
 
   it('Vikram sees only groom/shared entries, and no money fields at all', async () => {
-    const r = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    const r = await getPage(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
     expect(r.json.map((e: any) => e.id)).toEqual([groomEntry]);
     const e = r.json[0];
     for (const k of ['estimated', 'finalAmount', 'paid', 'balance']) expect(k in e).toBe(false);
@@ -189,9 +195,9 @@ describe('expenses & privacy', () => {
   });
 
   it('activity feed is filtered to what you can see', async () => {
-    const v = await call(vikram, 'GET', `/weddings/${wid}/activity`);
+    const v = await getPage(vikram, 'GET', `/weddings/${wid}/activity`);
     expect(v.json.some((a: any) => a.summary.includes('Mandap flowers'))).toBe(false);
-    const o = await call(owner, 'GET', `/weddings/${wid}/activity`);
+    const o = await getPage(owner, 'GET', `/weddings/${wid}/activity`);
     expect(o.json.some((a: any) => a.summary.includes('Mandap flowers'))).toBe(true);
   });
 });
@@ -247,7 +253,7 @@ describe('custom money columns follow "No money"', () => {
     await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Stage lights', side: 'groom', data: { advance: 5_000_00 } });
     const d = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}`);
     expect(d.json.columns.some((c: any) => c.key === 'advance')).toBe(false);
-    const list = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    const list = await getPage(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
     const lights = list.json.find((e: any) => e.title === 'Stage lights');
     expect(lights).toBeDefined();
     expect('advance' in lights.data).toBe(false);
@@ -268,7 +274,7 @@ describe('own tasks by default', () => {
     const done = await call(vikram, 'PATCH', `/weddings/${wid}/entries/${t.json.id}`, { version: t.json.version, status: 'done' });
     expect(done.status).toBe(200);
     // ...but not the seeded ritual tasks nobody assigned to him
-    const all = await call(vikram, 'GET', `/weddings/${wid}/sections/${tasks}/entries`);
+    const all = await getPage(vikram, 'GET', `/weddings/${wid}/sections/${tasks}/entries`);
     expect(all.json.length).toBe(1);
   });
 });
@@ -280,10 +286,10 @@ describe('side lock: only the owner sees both sides', () => {
     expect((await call(owner, 'PUT', `/weddings/${wid}/members/${admin.id}/grants`, { grants: [{ sectionId: jewellery, level: 'read', scope: 'all' }] })).status).toBe(200);
     await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/entries`, { title: 'Bride necklace', side: 'bride', finalAmount: 3_00_000_00 });
     const groomPiece = await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/entries`, { title: 'Groom kada', side: 'groom', finalAmount: 80_000_00 });
-    const list = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
+    const list = await getPage(groomAdmin, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
     expect(list.json.map((e: any) => e.title)).toEqual(['Groom kada']);
     expect((await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${groomPiece.json.id}`)).status).toBe(200);
-    const decorList = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    const decorList = await getPage(groomAdmin, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
     expect(decorList.json.some((e: any) => e.title === 'Mandap flowers')).toBe(false);
   });
 
@@ -295,12 +301,12 @@ describe('side lock: only the owner sees both sides', () => {
     expect(names).not.toContain('Neha'); // bride-side helper
     const neha = (await call(owner, 'GET', `/weddings/${wid}/members`)).json.find((m: any) => m.name === 'Neha');
     expect((await call(groomAdmin, 'GET', `/weddings/${wid}/members/${neha.id}/grants`)).status).toBe(404);
-    const feed = await call(groomAdmin, 'GET', `/weddings/${wid}/activity`);
+    const feed = await getPage(groomAdmin, 'GET', `/weddings/${wid}/activity`);
     expect(feed.json.some((a: any) => a.summary.includes('Neha'))).toBe(false);
   });
 
   it('the owner sees both sides', async () => {
-    const list = await call(owner, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
+    const list = await getPage(owner, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
     expect(list.json.map((e: any) => e.title).sort()).toEqual(['Bride necklace', 'Groom kada']);
   });
 });
@@ -598,9 +604,9 @@ describe('receipts', () => {
     expect(v.json.attachments).toBeUndefined();
     expect(v.json.canAttach).toBeUndefined();
     expect((await upload(vikram, groomDecor, JPEG)).status).toBe(403);
-    const feed = await call(vikram, 'GET', `/weddings/${wid}/activity`);
+    const feed = await getPage(vikram, 'GET', `/weddings/${wid}/activity`);
     expect(feed.json.some((a: any) => a.summary.includes('receipt'))).toBe(false);
-    const o = await call(owner, 'GET', `/weddings/${wid}/activity`);
+    const o = await getPage(owner, 'GET', `/weddings/${wid}/activity`);
     expect(o.json.some((a: any) => a.summary.includes('added a receipt'))).toBe(true);
   });
 
@@ -742,5 +748,41 @@ describe('entry history', () => {
   it('history of an entry you cannot see is not found', async () => {
     const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Bride haldi decor', side: 'bride' });
     expect((await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${e.json.id}/history`)).status).toBe(404);
+  });
+});
+
+
+describe('paging', () => {
+  it('long lists come in pages that never skip or repeat, and respect visibility', async () => {
+    const sec = await call(owner, 'POST', `/weddings/${wid}/sections`, { name: 'Return gifts', type: 'expense' });
+    const sid = sec.json.id;
+    for (let i = 0; i < 7; i++) await call(owner, 'POST', `/weddings/${wid}/sections/${sid}/entries`, { title: `Gift ${i}`, side: i % 2 ? 'groom' : 'bride' });
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    do {
+      const r: any = await call(owner, 'GET', `/weddings/${wid}/sections/${sid}/entries?limit=3${cursor ? `&cursor=${cursor}` : ''}`);
+      seen.push(...r.json.items.map((e: any) => e.title));
+      cursor = r.json.nextCursor;
+      pages++;
+    } while (cursor);
+    expect(pages).toBe(3);
+    expect(new Set(seen).size).toBe(7);
+    expect(seen[0]).toBe('Gift 6');
+
+    // Filters and side lock apply before paging: pages are full of what you may see
+    await call(owner, 'PUT', `/weddings/${wid}/members/${(await call(owner, 'GET', `/weddings/${wid}/members`)).json.find((m: any) => m.name === 'Mr Sharma').id}/grants`, { grants: [{ sectionId: sid, level: 'read', scope: 'all' }] });
+    const g = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${sid}/entries?limit=2`);
+    expect(g.json.items.length).toBe(2);
+    expect(g.json.items.every((e: any) => e.side === 'groom')).toBe(true);
+    const g2 = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${sid}/entries?limit=2&cursor=${g.json.nextCursor}`);
+    expect(g2.json.items.length).toBe(1);
+    expect(g2.json.nextCursor).toBeNull();
+
+    expect((await call(owner, 'GET', `/weddings/${wid}/sections/${sid}/entries?cursor=garbage!`)).status).toBe(400);
+    expect((await call(owner, 'GET', `/weddings/${wid}/activity?limit=0`)).status).toBe(400);
+    const feed = await call(owner, 'GET', `/weddings/${wid}/activity?limit=5`);
+    expect(feed.json.items.length).toBe(5);
+    expect(feed.json.nextCursor).toBeTruthy();
   });
 });

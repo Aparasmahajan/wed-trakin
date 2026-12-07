@@ -1,6 +1,6 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { FlatList, RefreshControl, View } from 'react-native';
+import { ActivityIndicator, FlatList, RefreshControl, View } from 'react-native';
 import Animated, { FadeInDown, LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { EntryDTO } from '@shaadi/core';
@@ -85,9 +85,10 @@ export default function SectionScreen() {
   const wid = useWid();
   const { sid } = useLocalSearchParams<{ sid: string }>();
   const section = useSection(wid, sid);
-  const entries = useEntries(wid, sid);
-  const fns = useFunctions(wid);
   const [fnFilter, setFnFilter] = useState<string>('all');
+  // Filtering by function needs the whole list, not just the pages seen so far
+  const entries = useEntries(wid, sid, { all: fnFilter !== 'all' });
+  const fns = useFunctions(wid);
 
   const fnName = useMemo(() => new Map(fns.data?.map((f) => [f.id, f.name])), [fns.data]);
   const usedFns = useMemo(() => {
@@ -113,6 +114,9 @@ export default function SectionScreen() {
       <FlatList
         data={data}
         keyExtractor={(e) => e.id}
+        onEndReached={entries.loadMore}
+        onEndReachedThreshold={0.5}
+        ListFooterComponent={entries.isFetchingNextPage ? <ActivityIndicator color={c.marigold} style={{ padding: space.md }} /> : undefined}
         contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 120, maxWidth: 760, width: '100%', alignSelf: 'center' }}
         refreshControl={<RefreshControl refreshing={entries.isRefetching} onRefresh={() => { entries.refetch(); section.refetch(); }} tintColor={c.marigold} />}
         ListHeaderComponent={

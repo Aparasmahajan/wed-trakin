@@ -1,4 +1,5 @@
-import { QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { QueryClient, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo } from 'react';
 import type {
   ActivityDTO,
   CreateWeddingInput,
@@ -13,6 +14,7 @@ import type {
   InviteInput,
   InvitePreviewDTO,
   MemberDTO,
+  Page,
   PaymentInput,
   PendingInviteDTO,
   SectionDetailDTO,
@@ -59,15 +61,37 @@ export const useDashboard = (w: string) => useQuery({ queryKey: k.dashboard(w), 
 export const useSections = (w: string) => useQuery({ queryKey: k.sections(w), queryFn: () => get<SectionDTO[]>(`/weddings/${w}/sections`) });
 export const useSection = (w: string, s: string) =>
   useQuery({ queryKey: k.section(w, s), queryFn: () => get<SectionDetailDTO>(`/weddings/${w}/sections/${s}`), enabled: !!s });
-export const useEntries = (w: string, s: string) =>
-  useQuery({ queryKey: k.entries(w, s), queryFn: () => get<EntryDTO[]>(`/weddings/${w}/sections/${s}/entries`) });
+/**
+ * A paged list (newest first) flattened into `data`. Call `loadMore` when the list
+ * nears its end; `all: true` keeps loading until everything is in.
+ */
+function usePaged<T>(queryKey: readonly unknown[], path: string, opts: { all?: boolean; enabled?: boolean } = {}) {
+  const q = useInfiniteQuery({
+    queryKey,
+    queryFn: ({ pageParam }) => get<Page<T>>(`${path}${path.includes('?') ? '&' : '?'}limit=50${pageParam ? `&cursor=${pageParam}` : ''}`),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    enabled: opts.enabled ?? true,
+  });
+  const data = useMemo(() => q.data?.pages.flatMap((p) => p.items), [q.data]);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
+  useEffect(() => {
+    if (opts.all && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [opts.all, hasNextPage, isFetchingNextPage, fetchNextPage]);
+  const loadMore = () => {
+    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  };
+  return { ...q, data, loadMore };
+}
+
+export const useEntries = (w: string, s: string, opts: { all?: boolean } = {}) => usePaged<EntryDTO>(k.entries(w, s), `/weddings/${w}/sections/${s}/entries`, opts);
 export const useEntry = (w: string, e: string) => useQuery({ queryKey: k.entry(w, e), queryFn: () => get<EntryDTO>(`/weddings/${w}/entries/${e}`) });
 export const useFunctions = (w: string) => useQuery({ queryKey: k.functions(w), queryFn: () => get<FunctionDTO[]>(`/weddings/${w}/functions`) });
 export const useMembers = (w: string) => useQuery({ queryKey: k.members(w), queryFn: () => get<MemberDTO[]>(`/weddings/${w}/members`) });
 export const useGrants = (w: string, m: string) =>
   useQuery({ queryKey: k.grants(w, m), queryFn: () => get<Array<GrantDTO & { explicit: boolean }>>(`/weddings/${w}/members/${m}/grants`) });
 export const useMyTasks = (w: string) => useQuery({ queryKey: k.myTasks(w), queryFn: () => get<EntryDTO[]>(`/weddings/${w}/my-tasks`) });
-export const useActivity = (w: string) => useQuery({ queryKey: k.activity(w), queryFn: () => get<ActivityDTO[]>(`/weddings/${w}/activity`) });
+export const useActivity = (w: string) => usePaged<ActivityDTO>(k.activity(w), `/weddings/${w}/activity`);
 
 // ── writes ──────────────────────────────────────────────────────────────────
 export function useCreateWedding() {
