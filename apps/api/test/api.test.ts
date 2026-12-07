@@ -324,3 +324,45 @@ describe('two people editing at the same moment', () => {
     expect([a.status, b.status].sort()).toEqual([201, 409]);
   });
 });
+
+describe('closing permission gaps', () => {
+  it('a deleted column\'s values do not come back when a column with the same name is added', async () => {
+    const col = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/columns`, { label: 'Tasting note', type: 'text' });
+    expect(col.json.key).toBe('tasting_note');
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Paneer tasting', data: { tasting_note: 'too salty' } });
+    expect(e.json.data.tasting_note).toBe('too salty');
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/sections/${catering}/columns/${col.json.id}`)).status).toBe(200);
+    const again = await call(owner, 'POST', `/weddings/${wid}/sections/${catering}/columns`, { label: 'Tasting note', type: 'text' });
+    expect(again.json.key).toBe('tasting_note');
+    const after = await call(owner, 'GET', `/weddings/${wid}/entries/${e.json.id}`);
+    expect(after.json.data).toEqual({});
+  });
+
+  it('only the owner can delete a default section, even an empty one', async () => {
+    const secs = await call(owner, 'GET', `/weddings/${wid}/sections`);
+    const used = ['decor', 'catering', 'jewellery', 'tasks'];
+    const empty = secs.json.find((s: any) => s.key && !used.includes(s.key) && s.entryCount === 0) ?? secs.json.find((s: any) => s.key && !used.includes(s.key));
+    const p = phone();
+    await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Rohit', phone: p, role: 'side_admin', side: 'groom', adminSections: [empty.id] });
+    const rohit = await login(p, 'Rohit');
+    const r = await call(rohit, 'DELETE', `/weddings/${wid}/sections/${empty.id}`);
+    expect(r.status).toBe(403);
+    expect(r.json.error.code).toBe('owner_only');
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/sections/${empty.id}`)).status).toBe(200);
+  });
+
+  it('someone who recorded a payment cannot delete it after losing edit access', async () => {
+    const p = phone();
+    const m = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Kiran', phone: p, role: 'member', side: 'bride', grants: [{ sectionId: catering, level: 'write', scope: 'all' }] });
+    const kiran = await login(p, 'Kiran');
+    const e = await call(kiran, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Sweets', finalAmount: 10_000_00 });
+    const a = await call(kiran, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 1_000_00, paidOn: '2026-12-03', mode: 'cash' });
+    const b = await call(kiran, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 1_000_00, paidOn: '2026-12-04', mode: 'cash' });
+    // While still allowed, Kiran can remove her own payment
+    expect((await call(kiran, 'DELETE', `/weddings/${wid}/entries/payments/${a.json.paymentId}`)).status).toBe(200);
+    const mid = m.json.id ?? (await call(owner, 'GET', `/weddings/${wid}/members`)).json.find((x: any) => x.name === 'Kiran').id;
+    expect((await call(owner, 'PUT', `/weddings/${wid}/members/${mid}/grants`, { grants: [{ sectionId: catering, level: 'read', scope: 'all' }] })).status).toBe(200);
+    expect((await call(kiran, 'DELETE', `/weddings/${wid}/entries/payments/${b.json.paymentId}`)).status).toBe(403);
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/entries/payments/${b.json.paymentId}`)).status).toBe(200);
+  });
+});

@@ -90,7 +90,7 @@ export function projectEntry(
   if (see('status')) dto.status = e.status;
   if (see('assignee_ids')) dto.assigneeIds = e.assigneeIds;
   if (see('notes')) dto.notes = e.notes;
-  for (const [k, v] of Object.entries(e.data ?? {})) if (see(k)) dto.data[k] = v;
+  for (const [k, v] of Object.entries(e.data ?? {})) if (!k.startsWith('_') && see(k)) dto.data[k] = v;
   if (payments && canSeePayments(acc)) {
     dto.payments = payments
       .filter((p) => p.entryId === e.id)

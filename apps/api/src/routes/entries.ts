@@ -152,7 +152,9 @@ for (const decision of ['approve', 'reject'] as const) {
 entryRoutes.delete('/payments/:pid', async (c) => {
   const w = c.get('w');
   const { p, acc, e, s } = paymentFor(w, c.req.param('pid'));
-  if (!(p.paidBy === w.member.id || acc.level === 'manage')) throw forbidden('payment_forbidden', 'Only the person who recorded it or a manager can delete this');
+  // Recording it isn't enough: the recorder must still be allowed to record payments on this entry
+  const ownAndStillAllowed = p.paidBy === w.member.id && canAddPayments(acc) && canEditEntry(w.ctx, acc, entryCtx(e));
+  if (!(ownAndStillAllowed || acc.level === 'manage')) throw forbidden('payment_forbidden', 'Only the person who recorded it or a manager can delete this');
   await store.tx((tx) => {
     if (store.get('payments', p.id)?.deletedAt) throw notFound('Payment not found');
     tx.update('payments', p.id, { deletedAt: new Date() });

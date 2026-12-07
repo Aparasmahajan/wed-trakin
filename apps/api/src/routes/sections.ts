@@ -27,6 +27,9 @@ import { entryCtx, loadEntries, logActivity, projectEntry, sectionDTO, visibleEn
 import { ApiError, forbidden, notFound, parseBody } from '../lib';
 import { columnRows } from '../seed';
 
+/** Values of deleted columns live under this prefix; column keys always start with a letter. */
+export const ARCHIVED_PREFIX = '_deleted_';
+
 export const sectionRoutes = new Hono<{ Variables: WVars }>();
 sectionRoutes.use('*', withWedding);
 
@@ -132,6 +135,7 @@ sectionRoutes.delete('/:sid', async (c) => {
   const w = c.get('w');
   const { s, acc } = requireLevel(w, c.req.param('sid'), 'read');
   if (!canConfigureSection(acc)) throw forbidden('section_forbidden', `You can't delete ${s.name}`);
+  if (s.isDefault && !w.isOwnerish) throw forbidden('owner_only', `Only the owner can delete ${s.name} — archive it instead`);
   await store.tx((tx) => {
     if (s.isDefault && store.findOne('entries', (e) => e.sectionId === s.id && !e.deletedAt)) {
       throw new ApiError(409, 'archive_instead', `${s.name} has entries — archive it instead`);
@@ -203,6 +207,12 @@ sectionRoutes.delete('/:sid/columns/:cid', async (c) => {
   if (col.isSystem) throw new ApiError(409, 'system_column', `"${col.label}" is needed for totals — it can be hidden, not deleted`);
   await store.tx((tx) => {
     tx.remove('columns', col.id);
+    // Park the old values under a key no column can ever take, so a new column
+    // with the same name starts empty instead of reviving them
+    for (const e of store.find('entries', (x) => x.sectionId === s.id && x.data && col.key in x.data)) {
+      const { [col.key]: value, ...rest } = e.data;
+      tx.update('entries', e.id, { data: { ...rest, [`${ARCHIVED_PREFIX}${col.id}`]: value } });
+    }
     logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'column', entityId: col.id, sectionId: s.id, action: 'delete', summary: `${w.member.name} removed column "${col.label}" from ${s.name}` });
   });
   return c.json({ ok: true });
