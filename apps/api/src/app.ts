@@ -8,6 +8,7 @@ import { store, StoreError } from './store';
 import { ApiError } from './lib';
 import { entryRoutes } from './routes/entries';
 import { functionRoutes } from './routes/functions';
+import { inviteRoutes } from './routes/invites';
 import { memberRoutes } from './routes/members';
 import { sectionRoutes } from './routes/sections';
 import { weddingRoutes, weddingScoped } from './routes/weddings';
@@ -27,6 +28,7 @@ app.get('/health', (c) => c.json({ ok: true }));
 
 const v1 = new Hono<{ Variables: AuthVars }>();
 v1.route('/auth', authRoutes);
+v1.route('/invites', inviteRoutes);
 v1.use('/me', requireAuth);
 v1.use('/weddings/*', requireAuth);
 v1.use('/weddings', requireAuth);

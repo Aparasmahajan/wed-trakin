@@ -10,8 +10,10 @@ import type {
   GrantDTO,
   GrantInput,
   InviteInput,
+  InvitePreviewDTO,
   MemberDTO,
   PaymentInput,
+  PendingInviteDTO,
   SectionDetailDTO,
   SectionDTO,
   SectionInput,
@@ -28,6 +30,7 @@ export const queryClient = new QueryClient({
 
 const k = {
   weddings: ['weddings'] as const,
+  invites: ['invites'] as const,
   wedding: (w: string) => ['w', w] as const,
   dashboard: (w: string) => ['w', w, 'dashboard'] as const,
   sections: (w: string) => ['w', w, 'sections'] as const,
@@ -147,7 +150,35 @@ export function useDeleteFunction(w: string) {
 
 export function useInvite(w: string) {
   const inv = useInvalidateWedding(w);
-  return useMutation({ mutationFn: (b: InviteInput) => post<MemberDTO>(`/weddings/${w}/members`, b), onSuccess: inv });
+  return useMutation({ mutationFn: (b: InviteInput) => post<MemberDTO & { inviteToken: string }>(`/weddings/${w}/members`, b), onSuccess: inv });
+}
+
+/** New invite link for someone who hasn't joined (the old link stops working). */
+export function useNewInviteLink(w: string) {
+  const inv = useInvalidateWedding(w);
+  return useMutation({ mutationFn: (m: string) => post<{ inviteToken: string; inviteExpiresAt: string }>(`/weddings/${w}/members/${m}/invite-link`), onSuccess: inv });
+}
+
+// ── invitations (mine) ──────────────────────────────────────────────────────
+export const useMyInvites = (enabled = true) => useQuery({ queryKey: k.invites, queryFn: () => get<PendingInviteDTO[]>('/invites'), enabled });
+export const useInvitePreview = (token: string) =>
+  useQuery({ queryKey: ['invite-link', token], queryFn: () => get<InvitePreviewDTO>(`/invites/link/${token}`), retry: false });
+
+function useAfterJoin() {
+  const qc = useQueryClient();
+  return () => Promise.all([qc.invalidateQueries({ queryKey: k.invites }), qc.invalidateQueries({ queryKey: k.weddings })]);
+}
+export function useAcceptInvite() {
+  const done = useAfterJoin();
+  return useMutation({ mutationFn: (id: string) => post<{ weddingId: string }>(`/invites/${id}/accept`), onSuccess: done });
+}
+export function useAcceptInviteLink() {
+  const done = useAfterJoin();
+  return useMutation({ mutationFn: (token: string) => post<{ weddingId: string }>(`/invites/link/${token}/accept`), onSuccess: done });
+}
+export function useDeclineInvite() {
+  const done = useAfterJoin();
+  return useMutation({ mutationFn: (id: string) => post(`/invites/${id}/decline`), onSuccess: done });
 }
 
 export function useUpdateMember(w: string, m: string) {

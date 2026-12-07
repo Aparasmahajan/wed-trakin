@@ -18,6 +18,7 @@ import { toGrantRecord, toMemberCtx, withWedding, type MemberRow, type WVars, ty
 import { logActivity } from '../data';
 import { ApiError, forbidden, notFound, parseBody } from '../lib';
 import { memberDTO } from './weddings';
+import { issueInviteToken } from './invites';
 
 export const memberRoutes = new Hono<{ Variables: WVars }>();
 memberRoutes.use('*', withWedding);
@@ -83,10 +84,10 @@ memberRoutes.post('/', async (c) => {
   const target = { id: '__new__', role: body.role, side: body.side };
   checkGrants(w, target, body.grants);
 
-  const user = store.findOne('users', (u) => u.phone === phone);
   const values = {
     weddingId: w.wedding.id,
-    userId: user?.id ?? null,
+    // Set when they accept, even if they already have an account
+    userId: null,
     name: body.name,
     phone,
     role: body.role,
@@ -94,21 +95,37 @@ memberRoutes.post('/', async (c) => {
     canCreateSections: w.isOwnerish ? !!body.canCreateSections : false,
     adminAllSections: adminSections === 'all',
     adminSectionIds: Array.isArray(adminSections) ? adminSections : [],
-    // People who already have an account join right away
-    status: (user ? 'active' : 'invited') as 'active' | 'invited',
+    // Everyone joins by saying yes, through the link or their invitations list
+    status: 'invited' as const,
     invitedBy: w.member.id,
   };
   const m = await store.tx((tx) => {
     // Checked inside the tx so two parallel invites of one phone can't both get in
     const existing = store.findOne('members', (x) => x.weddingId === w.wedding.id && x.phone === phone);
+    if (existing?.status === 'invited') throw new ApiError(409, 'already_invited', `${existing.name} is already invited — send the link again from their page`);
     if (existing && existing.status !== 'removed') throw new ApiError(409, 'already_member', `${existing.name} is already part of this wedding`);
     const row = existing ? tx.update('members', existing.id, values) : tx.insert('members', values);
     if (existing) for (const g of store.find('grants', (x) => x.memberId === row.id)) tx.remove('grants', g.id);
     applyGrants(tx, w, row.id, body.grants);
     logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'member', entityId: row.id, action: 'invite', summary: `${w.member.name} invited ${row.name}`, meta: { side: row.side } });
-    return row;
+    const link = issueInviteToken(tx, row.id);
+    return { row: store.get('members', row.id) ?? row, link };
   });
-  return c.json(memberDTO(m, w), 201);
+  // The token is only ever shown here and on resend; we keep just its hash
+  return c.json({ ...memberDTO(m.row, w), inviteToken: m.link.token }, 201);
+});
+
+/** New link for someone who hasn't joined yet (the old link stops working). */
+memberRoutes.post('/:mid/invite-link', async (c) => {
+  const w = c.get('w');
+  const m = memberIn(w, c.req.param('mid'));
+  if (!canManageMember(w.ctx, m)) throw forbidden('cannot_manage_member', "You can't invite this person");
+  if (m.status !== 'invited') throw new ApiError(409, 'already_joined', `${m.name} has already joined`);
+  const link = await store.tx((tx) => {
+    logActivity(tx, { weddingId: w.wedding.id, actor: w.member.id, entity: 'member', entityId: m.id, action: 'reinvite', summary: `${w.member.name} sent ${m.name} a new invite link`, meta: { side: m.side } });
+    return issueInviteToken(tx, m.id);
+  });
+  return c.json({ inviteToken: link.token, inviteExpiresAt: link.expiresAt.toISOString() });
 });
 
 const memberPatchSchema = z.object({

@@ -25,6 +25,24 @@ export interface OtpRow {
   attempts: number;
 }
 
+/**
+ * One logged-in device. The refresh token is `<id>.<secret>`; only a hash of the
+ * secret is kept, plus the previous one so a stolen, already-used token can be spotted.
+ */
+export interface SessionRow {
+  id: string;
+  userId: string;
+  refreshHash: string;
+  prevRefreshHash: string | null;
+  rotatedAt: Date;
+  device: string;
+  createdAt: Date;
+  lastUsedAt: Date;
+  /** Sliding: pushed forward on every refresh, but never past createdAt + the absolute limit */
+  expiresAt: Date;
+  revokedAt: Date | null;
+}
+
 export interface WeddingRow {
   id: string;
   brideName: string;
@@ -53,6 +71,9 @@ export interface MemberRow {
   status: 'invited' | 'active' | 'removed';
   invitedBy: string | null;
   createdAt: Date;
+  /** Hash of the single-use invite link token; cleared once used */
+  inviteTokenHash: string | null;
+  inviteExpiresAt: Date | null;
 }
 
 export interface FunctionRow {
@@ -165,6 +186,7 @@ export interface ActivityRow {
 export interface Tables {
   users: UserRow;
   otp_codes: OtpRow;
+  sessions: SessionRow;
   weddings: WeddingRow;
   members: MemberRow;
   functions: FunctionRow;
@@ -183,6 +205,18 @@ type Spec<R> = { [K in keyof R]-?: CellType };
 export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
   users: { id: 'str', phone: 'str', name: 'str', createdAt: 'ts' },
   otp_codes: { id: 'str', codeHash: 'str', expiresAt: 'ts', attempts: 'num' },
+  sessions: {
+    id: 'str',
+    userId: 'str',
+    refreshHash: 'str',
+    prevRefreshHash: 'str',
+    rotatedAt: 'ts',
+    device: 'str',
+    createdAt: 'ts',
+    lastUsedAt: 'ts',
+    expiresAt: 'ts',
+    revokedAt: 'ts',
+  },
   weddings: {
     id: 'str',
     brideName: 'str',
@@ -209,6 +243,8 @@ export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
     status: 'str',
     invitedBy: 'str',
     createdAt: 'ts',
+    inviteTokenHash: 'str',
+    inviteExpiresAt: 'ts',
   },
   functions: {
     id: 'str',
@@ -315,6 +351,10 @@ export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
 export const DEFAULTS: { [T in TableName]: () => Partial<Tables[T]> } = {
   users: () => ({ createdAt: new Date() }),
   otp_codes: () => ({ attempts: 0 }),
+  sessions: () => {
+    const now = new Date();
+    return { prevRefreshHash: null, rotatedAt: now, device: '', createdAt: now, lastUsedAt: now, revokedAt: null };
+  },
   weddings: () => ({ date: null, city: null, totalBudget: null, approvalThreshold: null, createdAt: new Date() }),
   members: () => ({
     userId: null,
@@ -324,6 +364,8 @@ export const DEFAULTS: { [T in TableName]: () => Partial<Tables[T]> } = {
     status: 'invited',
     invitedBy: null,
     createdAt: new Date(),
+    inviteTokenHash: null,
+    inviteExpiresAt: null,
   }),
   functions: () => ({ startsAt: null, venue: null, hostSide: 'shared', budget: null, notes: null, position: 0, archived: false }),
   sections: () => ({ key: null, isDefault: false, isPrivate: false, budget: null, position: 0, archived: false, deletedAt: null, createdBy: null }),

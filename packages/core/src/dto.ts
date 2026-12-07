@@ -47,6 +47,47 @@ export interface MemberDTO {
   status: 'invited' | 'active' | 'removed';
   canCreateSections: boolean;
   adminSections: 'all' | string[];
+  /** Invited people only, shown to those who manage them */
+  inviteExpiresAt?: string | null;
+}
+
+/** Returned by login and refresh. The access token is short-lived; the refresh token rotates on every use. */
+export interface AuthTokensDTO {
+  token: string;
+  refreshToken: string;
+  /** Seconds until `token` expires */
+  expiresIn: number;
+}
+
+export interface SessionDTO {
+  id: string;
+  device: string;
+  createdAt: string;
+  lastUsedAt: string;
+  current: boolean;
+}
+
+/** What an invite link shows before (and after) logging in. */
+export interface InvitePreviewDTO {
+  weddingTitle: string;
+  invitedByName: string | null;
+  name: string;
+  role: Role;
+  side: Side;
+  /** Last 4 digits of the invited number, so people know which number to log in with */
+  phoneLast4: string;
+  expired: boolean;
+}
+
+/** A pending invitation for the logged-in user's phone. */
+export interface PendingInviteDTO {
+  id: string;
+  weddingId: string;
+  weddingTitle: string;
+  invitedByName: string | null;
+  role: Role;
+  side: Side;
+  expiresAt: string | null;
 }
 
 export interface FunctionDTO {

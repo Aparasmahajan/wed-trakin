@@ -18,7 +18,7 @@ import { entryCtx, loadEntries, logActivity, projectEntry, visibleEntries } from
 import { forbidden, parseBody } from '../lib';
 import { seedWedding } from '../seed';
 
-const title = (w: Pick<WeddingRow, 'brideName' | 'groomName'>) => `${w.brideName} weds ${w.groomName}`;
+export const title = (w: Pick<WeddingRow, 'brideName' | 'groomName'>) => `${w.brideName} weds ${w.groomName}`;
 
 export function memberDTO(m: MemberRow, viewer?: WeddingCtx): MemberDTO {
   const showPhone = !viewer || viewer.member.id === m.id || canManageMember(viewer.ctx, m) || viewer.isOwnerish;
@@ -32,6 +32,7 @@ export function memberDTO(m: MemberRow, viewer?: WeddingCtx): MemberDTO {
     status: m.status,
     canCreateSections: m.canCreateSections,
     adminSections: m.adminAllSections ? 'all' : m.adminSectionIds,
+    ...(m.status === 'invited' && showPhone && { inviteExpiresAt: m.inviteExpiresAt?.toISOString() ?? null }),
   };
 }
 

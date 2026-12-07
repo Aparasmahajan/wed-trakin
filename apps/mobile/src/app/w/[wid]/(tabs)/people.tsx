@@ -1,9 +1,9 @@
 import { router } from 'expo-router';
-import { RefreshControl, ScrollView, View } from 'react-native';
+import { Alert, Platform, RefreshControl, ScrollView, View } from 'react-native';
 import Animated, { FadeInDown } from 'react-native-reanimated';
 import { SIDES, type MemberDTO } from '@shaadi/core';
 import { canManageMember } from '@shaadi/permissions';
-import { LoadingScreen } from '../../../../components/motion';
+import { LoadingScreen, useToast } from '../../../../components/motion';
 import { Button, Card, ErrorNote, Icon, Pill, Row, T } from '../../../../components/ui';
 import { useAuth } from '../../../../lib/auth';
 import { ROLE_LABEL } from '../../../../lib/labels';
@@ -33,7 +33,8 @@ function Avatar({ m }: { m: MemberDTO }) {
 export default function People() {
   const c = useColors();
   const { wid, me, isOwnerish, isSideAdmin } = useMe();
-  const { logout } = useAuth();
+  const { logout, logoutOthers } = useAuth();
+  const toast = useToast();
   const q = useMembers(wid);
   if (q.isLoading) return <LoadingScreen />;
 
@@ -72,7 +73,13 @@ export default function People() {
                     </T>
                     <Row gap={6}>
                       <Pill text={ROLE_LABEL[m.role]} color={m.role === 'member' ? c.inkSoft : c.marigoldDeep} small />
-                      {m.status === 'invited' ? <Pill text="Invited" color={c.peacock} small icon="email-outline" /> : null}
+                      {m.status === 'invited' ? (
+                        m.inviteExpiresAt && new Date(m.inviteExpiresAt) < new Date() ? (
+                          <Pill text="Invite expired" color={c.sindoor} small icon="email-alert-outline" />
+                        ) : (
+                          <Pill text="Invited" color={c.peacock} small icon="email-outline" />
+                        )
+                      ) : null}
                     </Row>
                   </View>
                   {manageable ? <Icon name="chevron-right" color={c.inkSoft} /> : null}
@@ -84,6 +91,20 @@ export default function People() {
       ))}
 
       <Button title="Log out" kind="ghost" icon="logout" onPress={logout} />
+      <Button
+        title="Log out on other devices"
+        kind="ghost"
+        icon="cellphone-remove"
+        onPress={() => {
+          const go = () =>
+            logoutOthers()
+              .then((n) => toast(n ? `Logged out on ${n} other device${n === 1 ? '' : 's'}` : 'No other devices were logged in'))
+              .catch((e: Error) => toast(e.message, 'error'));
+          if (Platform.OS === 'web') {
+            if (globalThis.confirm?.('Log out on every other phone and browser?')) go();
+          } else Alert.alert('Log out on other devices?', 'Every other phone and browser using your number will need to log in again.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Log out', style: 'destructive', onPress: go }]);
+        }}
+      />
     </ScrollView>
   );
 }

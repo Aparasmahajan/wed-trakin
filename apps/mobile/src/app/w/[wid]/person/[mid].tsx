@@ -7,7 +7,8 @@ import { AccessList, type DraftGrant } from '../../../../components/AccessEditor
 import { LoadingScreen, useToast } from '../../../../components/motion';
 import { Button, Card, Pill, Row, Screen, SectionBadge, SidePill, T } from '../../../../components/ui';
 import { toCtx, useMe } from '../../../../lib/hooks';
-import { useFunctions, useGrants, useMembers, usePutGrants, useRemoveMember, useSections } from '../../../../lib/query';
+import { useFunctions, useGrants, useMembers, useNewInviteLink, usePutGrants, useRemoveMember, useSections, useWedding } from '../../../../lib/query';
+import { inviteMessage, shareOnWhatsApp } from '../../../../lib/invite';
 import { space, useColors } from '../../../../lib/theme';
 import { ROLE_LABEL } from '../../../../lib/labels';
 
@@ -21,6 +22,8 @@ export default function Person() {
   const fns = useFunctions(wid);
   const save = usePutGrants(wid, mid);
   const remove = useRemoveMember(wid);
+  const newLink = useNewInviteLink(wid);
+  const wedding = useWedding(wid);
   const toast = useToast();
   const [draft, setDraft] = useState<Record<string, DraftGrant>>({});
 
@@ -61,6 +64,32 @@ export default function Person() {
         {person.status === 'invited' ? <Pill text="Hasn't joined yet" color={c.peacock} /> : null}
       </Row>
       {person.phone ? <T soft>{person.phone}</T> : null}
+      {person.status === 'invited' && !isMe && canManageMember(toCtx(me), person) ? (
+        <Card style={{ gap: 8 }}>
+          <T>
+            {!person.inviteExpiresAt
+              ? "Their invite link isn't active."
+              : new Date(person.inviteExpiresAt) < new Date()
+                ? 'Their invite link has expired.'
+                : `Their invite link works until ${new Date(person.inviteExpiresAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}.`}
+          </T>
+          <Button
+            title="Send a new invite link"
+            kind="secondary"
+            icon="whatsapp"
+            loading={newLink.isPending}
+            onPress={async () => {
+              try {
+                const r = await newLink.mutateAsync(person.id);
+                await shareOnWhatsApp(inviteMessage({ name: person.name, weddingTitle: wedding.data?.title, phone: person.phone, token: r.inviteToken }));
+                toast('New link ready — the old one no longer works');
+              } catch (e) {
+                toast((e as Error).message, 'error');
+              }
+            }}
+          />
+        </Card>
+      ) : null}
 
       {isMe || isAdminRole || !manageable ? (
         <View style={{ gap: space.sm }}>

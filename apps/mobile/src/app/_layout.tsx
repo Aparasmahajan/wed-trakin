@@ -30,6 +30,8 @@ function Navigator() {
         animation: 'slide_from_right',
       }}
     >
+      {/* Invite links open logged in or out */}
+      <Stack.Screen name="join/[token]" options={{ title: 'Invite' }} />
       <Stack.Protected guard={!user}>
         <Stack.Screen name="login" options={{ headerShown: false }} />
       </Stack.Protected>

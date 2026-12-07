@@ -27,7 +27,11 @@ export const verifyOtpSchema = z.object({
   phone: phoneSchema,
   code: z.string().regex(/^[0-9]{6}$/),
   name: z.string().trim().min(1).max(80).optional(),
+  /** Shown in the list of logged-in devices, e.g. "Android phone" */
+  device: z.string().trim().max(80).optional(),
 });
+
+export const refreshSchema = z.object({ refreshToken: z.string().min(20).max(200) });
 
 export const createWeddingSchema = z.object({
   brideName: z.string().trim().min(1).max(60),

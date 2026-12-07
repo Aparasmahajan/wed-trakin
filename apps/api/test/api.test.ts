@@ -5,6 +5,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { app } from '../src/app';
+import { store } from '../src/store';
 
 let n = 0;
 const phone = () => `9${String(Date.now()).slice(-6)}${String(n++).padStart(3, '0')}`;
@@ -23,7 +24,23 @@ async function login(p: string, name: string) {
   const otp = await call(null, 'POST', '/auth/otp', { phone: p });
   const v = await call(null, 'POST', '/auth/verify', { phone: p, code: otp.json.devCode, name });
   expect(v.status).toBe(200);
-  return v.json.token as string;
+  const token = v.json.token as string;
+  // Say yes to every waiting invitation, like tapping "Join" in the app
+  await joinAll(token);
+  return token;
+}
+
+/** Logs in without joining anything. */
+async function loginOnly(p: string, name: string) {
+  const otp = await call(null, 'POST', '/auth/otp', { phone: p });
+  const v = await call(null, 'POST', '/auth/verify', { phone: p, code: otp.json.devCode, name, device: 'Test phone' });
+  expect(v.status).toBe(200);
+  return v.json as { token: string; refreshToken: string; expiresIn: number };
+}
+
+async function joinAll(token: string) {
+  const pending = await call(token, 'GET', '/invites');
+  for (const inv of pending.json) expect((await call(token, 'POST', `/invites/${inv.id}/accept`)).status).toBe(200);
 }
 
 let owner: string, groomAdmin: string, vikram: string, stranger: string;
@@ -364,5 +381,153 @@ describe('closing permission gaps', () => {
     expect((await call(owner, 'PUT', `/weddings/${wid}/members/${mid}/grants`, { grants: [{ sectionId: catering, level: 'read', scope: 'all' }] })).status).toBe(200);
     expect((await call(kiran, 'DELETE', `/weddings/${wid}/entries/payments/${b.json.paymentId}`)).status).toBe(403);
     expect((await call(owner, 'DELETE', `/weddings/${wid}/entries/payments/${b.json.paymentId}`)).status).toBe(200);
+  });
+});
+
+describe('sessions: short tokens, rotating refresh, real logout', () => {
+  const ago = (ms: number) => new Date(Date.now() - ms);
+
+  it('login gives a 15-minute token and a refresh token; refresh rotates it', async () => {
+    const s = await loginOnly(phone(), 'Asha');
+    expect(s.expiresIn).toBe(900);
+    expect((await call(s.token, 'GET', '/me')).status).toBe(200);
+    const r = await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken });
+    expect(r.status).toBe(200);
+    expect(r.json.refreshToken).not.toBe(s.refreshToken);
+    expect((await call(r.json.token, 'GET', '/me')).status).toBe(200);
+    // A second tab sending the old token moments later is told to retry, not logged out
+    const raced = await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken });
+    expect(raced.status).toBe(409);
+    expect((await call(r.json.token, 'GET', '/me')).status).toBe(200);
+  });
+
+  it('an old refresh token used again later ends the whole session (stolen token)', async () => {
+    const s = await loginOnly(phone(), 'Bina');
+    const r = await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken });
+    const sid = s.refreshToken.split('.')[0]!;
+    await store.tx((tx) => tx.update('sessions', sid, { rotatedAt: ago(5 * 60 * 1000) }));
+    expect((await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken })).status).toBe(401);
+    expect((await call(null, 'POST', '/auth/refresh', { refreshToken: r.json.refreshToken })).status).toBe(401);
+    const me = await call(r.json.token, 'GET', '/me');
+    expect(me.status).toBe(401);
+    expect(me.json.error.code).toBe('session_ended');
+  });
+
+  it('logout ends the session at once, for the access and the refresh token', async () => {
+    const s = await loginOnly(phone(), 'Chetan');
+    expect((await call(s.token, 'POST', '/auth/logout')).status).toBe(200);
+    expect((await call(s.token, 'GET', '/me')).status).toBe(401);
+    expect((await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken })).status).toBe(401);
+  });
+
+  it('"log out other devices" keeps this one and ends the rest', async () => {
+    const p = phone();
+    const a = await loginOnly(p, 'Deepa');
+    const b = await loginOnly(p, 'Deepa');
+    const list = await call(a.token, 'GET', '/auth/sessions');
+    expect(list.json.length).toBe(2);
+    expect(list.json.find((x: any) => x.current).device).toBe('Test phone');
+    expect((await call(a.token, 'POST', '/auth/logout-others')).json.loggedOut).toBe(1);
+    expect((await call(b.token, 'GET', '/me')).status).toBe(401);
+    expect((await call(a.token, 'GET', '/me')).status).toBe(200);
+    // Someone else's session can't be touched
+    const other = await loginOnly(phone(), 'Eshan');
+    expect((await call(other.token, 'DELETE', `/auth/sessions/${a.refreshToken.split('.')[0]}`)).status).toBe(404);
+  });
+
+  it('sessions run out after 30 idle days, and refresh never stretches past 90 days', async () => {
+    const s = await loginOnly(phone(), 'Farah');
+    const sid = s.refreshToken.split('.')[0]!;
+    await store.tx((tx) => tx.update('sessions', sid, { createdAt: ago(89.99 * 24 * 3600 * 1000) }));
+    const r = await call(null, 'POST', '/auth/refresh', { refreshToken: s.refreshToken });
+    expect(r.status).toBe(200);
+    expect(store.get('sessions', sid)!.expiresAt.getTime()).toBeLessThan(Date.now() + 24 * 3600 * 1000);
+    await store.tx((tx) => tx.update('sessions', sid, { expiresAt: ago(1000) }));
+    expect((await call(null, 'POST', '/auth/refresh', { refreshToken: r.json.refreshToken })).status).toBe(401);
+    expect((await call(r.json.token, 'GET', '/me')).status).toBe(401);
+  });
+
+  it('tokens without a session (the old 30-day kind) are refused', async () => {
+    const { SignJWT } = await import('jose');
+    const old = await new SignJWT({}).setProtectedHeader({ alg: 'HS256' }).setSubject('someone').setExpirationTime('30d').sign(new TextEncoder().encode(process.env.JWT_SECRET!));
+    expect((await call(old, 'GET', '/me')).status).toBe(401);
+  });
+});
+
+describe('invite links: single use, 7 days, only for the invited number', () => {
+  it('logging in does not join a wedding by itself; the invite waits for a yes', async () => {
+    const p = phone();
+    const inv = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Gauri', phone: p, role: 'member', side: 'bride' });
+    expect(inv.status).toBe(201);
+    expect(inv.json.status).toBe('invited');
+    expect(typeof inv.json.inviteToken).toBe('string');
+    const s = await loginOnly(p, 'Gauri');
+    expect((await call(s.token, 'GET', '/weddings')).json).toEqual([]);
+    const pending = await call(s.token, 'GET', '/invites');
+    expect(pending.json.map((x: any) => x.weddingTitle)).toEqual([expect.stringContaining(' weds ')]);
+    expect((await call(s.token, 'POST', `/invites/${pending.json[0].id}/accept`)).status).toBe(200);
+    expect((await call(s.token, 'GET', '/weddings')).json.length).toBe(1);
+  });
+
+  it('the link shows who invited you without logging in, works once, and only for that number', async () => {
+    const p = phone();
+    const inv = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Harsh', phone: p, role: 'member', side: 'bride' });
+    const token = inv.json.inviteToken;
+    const preview = await call(null, 'GET', `/invites/link/${token}`);
+    expect(preview.status).toBe(200);
+    expect(preview.json).toMatchObject({ invitedByName: 'Priya', name: 'Harsh', phoneLast4: p.slice(-4), expired: false });
+    expect(JSON.stringify(preview.json)).not.toContain(p);
+
+    const wrong = await loginOnly(phone(), 'Not Harsh');
+    const w = await call(wrong.token, 'POST', `/invites/link/${token}/accept`);
+    expect(w.status).toBe(403);
+    expect(w.json.error.code).toBe('wrong_phone');
+
+    const right = await loginOnly(p, 'Harsh');
+    const ok = await call(right.token, 'POST', `/invites/link/${token}/accept`);
+    expect(ok.status).toBe(200);
+    expect(ok.json.weddingId).toBe(wid);
+    expect((await call(right.token, 'POST', `/invites/link/${token}/accept`)).status).toBe(404);
+    expect((await call(null, 'GET', `/invites/link/${token}`)).status).toBe(404);
+    // A made-up token is just "not valid"
+    expect((await call(null, 'GET', `/invites/link/${inv.json.id}.nottherealsecret`)).status).toBe(404);
+  });
+
+  it('expired invites cannot be used; sending a new link replaces the old one', async () => {
+    const p = phone();
+    const inv = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Isha', phone: p, role: 'member', side: 'bride' });
+    await store.tx((tx) => tx.update('members', inv.json.id, { inviteExpiresAt: new Date(Date.now() - 1000) }));
+    expect((await call(null, 'GET', `/invites/link/${inv.json.inviteToken}`)).json.expired).toBe(true);
+    const s = await loginOnly(p, 'Isha');
+    expect((await call(s.token, 'GET', '/invites')).json).toEqual([]);
+    const late = await call(s.token, 'POST', `/invites/link/${inv.json.inviteToken}/accept`);
+    expect(late.status).toBe(410);
+    expect(late.json.error.message).toContain('Priya');
+
+    const again = await call(owner, 'POST', `/weddings/${wid}/members/${inv.json.id}/invite-link`);
+    expect(again.status).toBe(200);
+    expect((await call(s.token, 'POST', `/invites/link/${inv.json.inviteToken}/accept`)).status).toBe(404);
+    expect((await call(s.token, 'POST', `/invites/link/${again.json.inviteToken}/accept`)).status).toBe(200);
+    // Joined people don't get links
+    expect((await call(owner, 'POST', `/weddings/${wid}/members/${inv.json.id}/invite-link`)).status).toBe(409);
+  });
+
+  it('declining removes the invite; inviting the same number twice is refused', async () => {
+    const p = phone();
+    const inv = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Jai', phone: p, role: 'member', side: 'bride' });
+    expect((await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Jai', phone: p, role: 'member', side: 'bride' })).json.error.code).toBe('already_invited');
+    const s = await loginOnly(p, 'Jai');
+    expect((await call(s.token, 'POST', `/invites/${inv.json.id}/decline`)).status).toBe(200);
+    expect((await call(s.token, 'GET', '/invites')).json).toEqual([]);
+    expect((await call(null, 'GET', `/invites/link/${inv.json.inviteToken}`)).status).toBe(404);
+  });
+
+  it('only people who manage the invitee can make a new link; the owner sees when it expires', async () => {
+    const p = phone();
+    const inv = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Kabir', phone: p, role: 'member', side: 'bride' });
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/members/${inv.json.id}/invite-link`)).status).toBe(404);
+    const people = await call(owner, 'GET', `/weddings/${wid}/members`);
+    const k = people.json.find((m: any) => m.id === inv.json.id);
+    expect(new Date(k.inviteExpiresAt).getTime()).toBeGreaterThan(Date.now() + 6 * 24 * 3600 * 1000);
   });
 });

@@ -27,33 +27,94 @@ export class ApiError extends Error {
   }
 }
 
-let token: string | null = null;
-let onUnauthorized: (() => void) | null = null;
+export interface Tokens {
+  token: string;
+  refreshToken: string;
+}
 
-export const setToken = (t: string | null) => {
-  token = t;
+let tokens: Tokens | null = null;
+let hooks: {
+  /** Save rotated tokens (or clear them) */
+  persist?: (t: Tokens | null) => void;
+  /** Read what's saved, to pick up tokens another tab already refreshed */
+  readSaved?: () => Promise<Tokens | null>;
+  /** The session is over: go back to login */
+  onLoggedOut?: () => void;
+} = {};
+
+export const setTokens = (t: Tokens | null) => {
+  tokens = t;
 };
-export const setOnUnauthorized = (fn: () => void) => {
-  onUnauthorized = fn;
+export const configureAuth = (h: typeof hooks) => {
+  hooks = h;
 };
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let res: Response;
+let refreshing: Promise<boolean> | null = null;
+
+/** Swaps the refresh token for new tokens. One refresh at a time; parallel callers share it. */
+function refresh(): Promise<boolean> {
+  refreshing ??= (async () => {
+    try {
+      for (let attempt = 0; attempt < 2 && tokens; attempt++) {
+        const res = await fetch(`${API_URL}/v1/auth/refresh`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+        });
+        if (res.ok) {
+          const j = (await res.json()) as Tokens;
+          tokens = { token: j.token, refreshToken: j.refreshToken };
+          hooks.persist?.(tokens);
+          return true;
+        }
+        // Another tab refreshed first: its new tokens are already saved
+        if (res.status === 409) {
+          const saved = await hooks.readSaved?.();
+          if (saved && saved.refreshToken !== tokens.refreshToken) {
+            tokens = saved;
+            return true;
+          }
+          continue;
+        }
+        return false;
+      }
+      return false;
+    } catch {
+      throw new ApiError(0, 'offline', "Can't reach the server — check your internet");
+    } finally {
+      refreshing = null;
+    }
+  })();
+  return refreshing;
+}
+
+async function send(method: string, path: string, body: unknown) {
   try {
-    res = await fetch(`${API_URL}/v1${path}`, {
+    return await fetch(`${API_URL}/v1${path}`, {
       method,
       headers: {
         'content-type': 'application/json',
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
+        ...(tokens ? { authorization: `Bearer ${tokens.token}` } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, 'offline', "Can't reach the server — check your internet");
   }
-  const json = await res.json().catch(() => ({}));
+}
+
+export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res = await send(method, path, body);
+  let json = await res.json().catch(() => ({}));
+  // Access tokens last 15 minutes: refresh quietly and try once more
+  if (res.status === 401 && json?.error?.code === 'token_expired' && tokens) {
+    if (await refresh()) {
+      res = await send(method, path, body);
+      json = await res.json().catch(() => ({}));
+    }
+  }
   if (!res.ok) {
-    if (res.status === 401) onUnauthorized?.();
+    if (res.status === 401 && tokens) hooks.onLoggedOut?.();
     throw new ApiError(res.status, json?.error?.code ?? 'error', json?.error?.message ?? 'Something went wrong');
   }
   return json as T;

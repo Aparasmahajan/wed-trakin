@@ -1,12 +1,13 @@
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Linking, Platform, Share, Switch, View } from 'react-native';
+import { Switch, View } from 'react-native';
 import { SIDES, type GrantInput, type Role, type Side } from '@shaadi/core';
 import { canInvite } from '@shaadi/permissions';
 import { AccessList, type DraftGrant } from '../../../components/AccessEditor';
 import { LoadingScreen, useToast } from '../../../components/motion';
 import { Button, Card, Chips, Field, Row, Screen, T } from '../../../components/ui';
 import { useMe } from '../../../lib/hooks';
+import { inviteMessage, shareOnWhatsApp } from '../../../lib/invite';
 import { useFunctions, useInvite, useSections } from '../../../lib/query';
 import { sideLabel, space, useColors } from '../../../lib/theme';
 
@@ -51,17 +52,10 @@ export default function Invite() {
         canCreateSections: role === 'side_admin' ? canCreate : undefined,
         grants: list,
       });
-      const msg = `Namaste ${m.name}! You've been added to "${wedding?.title}" on Shaadi Ledger to help plan 🌼 Log in with ${m.phone ?? 'your phone number'} to join.`;
-      if (Platform.OS === 'web') {
-        toast(`${m.name} invited`);
-        // Opens WhatsApp Web (or the desktop app) with the message ready to send
-        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
-      } else {
-        const wa = `whatsapp://send?text=${encodeURIComponent(msg)}`;
-        if (await Linking.canOpenURL(wa).catch(() => false)) await Linking.openURL(wa);
-        else await Share.share({ message: msg });
-      }
-      router.back();
+      toast(`${m.name} invited`);
+      await shareOnWhatsApp(inviteMessage({ name: m.name, weddingTitle: wedding?.title, phone: m.phone, token: m.inviteToken }));
+      if (router.canGoBack()) router.back();
+      else router.replace(`/w/${wid}/people`);
     } catch (e) {
       toast((e as Error).message, 'error');
     }
