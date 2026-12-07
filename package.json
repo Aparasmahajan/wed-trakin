@@ -1,0 +1,14 @@
+{
+  "name": "wed-trakin",
+  "private": true,
+  "packageManager": "pnpm@12.25.1",
+  "scripts": {
+    "dev:api": "pnpm --filter @shaadi/api dev",
+    "dev:mobile": "pnpm --filter @shaadi/mobile start",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.13"
+  }
+}

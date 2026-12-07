@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "Shaadi Ledger",
+    "slug": "shaadi-ledger",
+    "scheme": "shaadi",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FBF6EE",
+    "ios": { "supportsTablet": true, "bundleIdentifier": "app.shaadiledger" },
+    "android": {
+      "package": "app.shaadiledger",
+      "adaptiveIcon": {
+        "backgroundColor": "#FBF6EE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": { "favicon": "./assets/favicon.png", "bundler": "metro", "output": "single" },
+    "plugins": ["expo-router", "expo-secure-store", "expo-font"],
+    "experiments": { "typedRoutes": false }
+  }
+}

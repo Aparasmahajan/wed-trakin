@@ -1,0 +1,326 @@
+/**
+ * End-to-end permission scenarios against the API (in-memory spreadsheet store).
+ * Story: Priya (owner, bride side) → Arjun's father (groom side admin, Decor + Catering)
+ * → groom-side cousin Vikram (Decor write, side scope, no money).
+ */
+import { beforeAll, describe, expect, it } from 'vitest';
+import { app } from '../src/app';
+
+let n = 0;
+const phone = () => `9${String(Date.now()).slice(-6)}${String(n++).padStart(3, '0')}`;
+
+async function call(token: string | null, method: string, path: string, body?: unknown) {
+  const res = await app.request(`/v1${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json()) as any;
+  return { status: res.status, json };
+}
+
+async function login(p: string, name: string) {
+  const otp = await call(null, 'POST', '/auth/otp', { phone: p });
+  const v = await call(null, 'POST', '/auth/verify', { phone: p, code: otp.json.devCode, name });
+  expect(v.status).toBe(200);
+  return v.json.token as string;
+}
+
+let owner: string, groomAdmin: string, vikram: string, stranger: string;
+let wid: string;
+let decor: string, catering: string, jewellery: string;
+const groomAdminPhone = phone();
+const vikramPhone = phone();
+
+beforeAll(async () => {
+  owner = await login(phone(), 'Priya');
+  stranger = await login(phone(), 'Stranger');
+});
+
+describe('wedding setup', () => {
+  it('rejects unauthenticated requests', async () => {
+    expect((await call(null, 'GET', '/weddings')).status).toBe(401);
+  });
+
+  it('owner creates a wedding with seeded sections and functions', async () => {
+    const r = await call(owner, 'POST', '/weddings', { brideName: 'Priya', groomName: 'Arjun', template: 'north_indian', mySide: 'bride', totalBudget: 25_00_000_00, date: '2027-02-14' });
+    expect(r.status).toBe(201);
+    wid = r.json.id;
+    const secs = await call(owner, 'GET', `/weddings/${wid}/sections`);
+    expect(secs.json.length).toBe(19);
+    decor = secs.json.find((s: any) => s.key === 'decor').id;
+    catering = secs.json.find((s: any) => s.key === 'catering').id;
+    jewellery = secs.json.find((s: any) => s.key === 'jewellery').id;
+    const fns = await call(owner, 'GET', `/weddings/${wid}/functions`);
+    expect(fns.json.map((f: any) => f.name)).toContain('Sangeet');
+  });
+
+  it('strangers cannot see the wedding (404, not 403)', async () => {
+    expect((await call(stranger, 'GET', `/weddings/${wid}`)).status).toBe(404);
+  });
+});
+
+describe('delegation', () => {
+  it('owner invites a groom-side admin for Decor + Catering', async () => {
+    const r = await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Mr Sharma', phone: groomAdminPhone, role: 'side_admin', side: 'groom', adminSections: [decor, catering] });
+    expect(r.status).toBe(201);
+    groomAdmin = await login(groomAdminPhone, 'Mr Sharma');
+    const list = await call(groomAdmin, 'GET', '/weddings');
+    expect(list.json[0].myRole).toBe('side_admin');
+  });
+
+  it('side admin sees only governed sections, never private jewellery', async () => {
+    const secs = await call(groomAdmin, 'GET', `/weddings/${wid}/sections`);
+    const ids = secs.json.map((s: any) => s.id);
+    expect(ids).toEqual(expect.arrayContaining([decor, catering]));
+    expect(ids).not.toContain(jewellery);
+    expect((await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${jewellery}`)).status).toBe(404);
+  });
+
+  it('side admin cannot invite bride-side people or other admins', async () => {
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/members`, { name: 'X', phone: phone(), role: 'member', side: 'bride' })).status).toBe(403);
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/members`, { name: 'X', phone: phone(), role: 'side_admin', side: 'groom' })).status).toBe(403);
+  });
+
+  it('side admin cannot grant "all" scope or sections they do not manage', async () => {
+    const tooWide = await call(groomAdmin, 'POST', `/weddings/${wid}/members`, { name: 'Vikram', phone: vikramPhone, role: 'member', side: 'groom', grants: [{ sectionId: decor, level: 'write', scope: 'all' }] });
+    expect(tooWide.status).toBe(403);
+    expect(tooWide.json.error.code).toBe('grant_exceeds_granter');
+    const notMine = await call(groomAdmin, 'POST', `/weddings/${wid}/members`, { name: 'Vikram', phone: vikramPhone, role: 'member', side: 'groom', grants: [{ sectionId: jewellery, level: 'read', scope: 'side' }] });
+    expect(notMine.status).toBe(403);
+  });
+
+  it('side admin onboards Vikram: Decor write, side scope, no money', async () => {
+    const r = await call(groomAdmin, 'POST', `/weddings/${wid}/members`, {
+      name: 'Vikram',
+      phone: vikramPhone,
+      role: 'member',
+      side: 'groom',
+      grants: [{ sectionId: decor, level: 'write', scope: 'side', columns: { estimated: 'hidden', final_amount: 'hidden', paid: 'hidden', balance: 'hidden' } }],
+    });
+    expect(r.status).toBe(201);
+    vikram = await login(vikramPhone, 'Vikram');
+  });
+});
+
+describe('expenses & privacy', () => {
+  let brideEntry: string, groomEntry: string;
+
+  it('owner logs a bride-side decor expense with money', async () => {
+    const r = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Mandap flowers', side: 'bride', finalAmount: 1_20_000_00 });
+    expect(r.status).toBe(201);
+    brideEntry = r.json.id;
+  });
+
+  it('Vikram adds a groom-side entry but cannot set amounts', async () => {
+    const withMoney = await call(vikram, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Baraat lights', finalAmount: 50_000_00 });
+    expect(withMoney.status).toBe(403);
+    expect(withMoney.json.error.code).toBe('column_forbidden');
+    const ok = await call(vikram, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Baraat lights' });
+    expect(ok.status).toBe(201);
+    expect(ok.json.side).toBe('groom');
+    groomEntry = ok.json.id;
+  });
+
+  it('Vikram cannot create entries for the bride side', async () => {
+    expect((await call(vikram, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'X', side: 'bride' })).status).toBe(403);
+  });
+
+  it('Vikram sees only groom/shared entries, and no money fields at all', async () => {
+    const r = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    expect(r.json.map((e: any) => e.id)).toEqual([groomEntry]);
+    const e = r.json[0];
+    for (const k of ['estimated', 'finalAmount', 'paid', 'balance']) expect(k in e).toBe(false);
+    expect((await call(vikram, 'GET', `/weddings/${wid}/entries/${brideEntry}`)).status).toBe(404);
+  });
+
+  it('Vikram sees no totals and no other sections (Tasks only for his own tasks)', async () => {
+    const secs = await call(vikram, 'GET', `/weddings/${wid}/sections`);
+    expect(secs.json.map((s: any) => s.key)).toEqual(['decor', 'tasks']);
+    expect(secs.json[1].totals.count).toBe(0);
+    expect(secs.json[0].totals.committed).toBeNull();
+    const dash = await call(vikram, 'GET', `/weddings/${wid}/dashboard`);
+    expect(dash.json.committed).toBe(0);
+    expect(dash.json.totalBudget).toBeNull();
+  });
+
+  it('Vikram cannot record payments (money hidden)', async () => {
+    expect((await call(vikram, 'POST', `/weddings/${wid}/entries/${groomEntry}/payments`, { amount: 100, paidOn: '2026-12-01', mode: 'cash' })).status).toBe(403);
+  });
+
+  it('side admin sets the amount and pays in two parts → status flows to paid', async () => {
+    const cur = await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${groomEntry}`);
+    const p = await call(groomAdmin, 'PATCH', `/weddings/${wid}/entries/${groomEntry}`, { version: cur.json.version, finalAmount: 40_000_00 });
+    expect(p.status).toBe(200);
+    const a = await call(groomAdmin, 'POST', `/weddings/${wid}/entries/${groomEntry}/payments`, { amount: 10_000_00, paidOn: '2026-12-01', mode: 'upi' });
+    expect(a.json.status).toBe('partly_paid');
+    const b = await call(groomAdmin, 'POST', `/weddings/${wid}/entries/${groomEntry}/payments`, { amount: 30_000_00, paidOn: '2026-12-02', mode: 'cash' });
+    expect(b.json.status).toBe('paid');
+    expect(b.json.entry.balance).toBe(0);
+  });
+
+  it('stale versions are rejected', async () => {
+    const r = await call(owner, 'PATCH', `/weddings/${wid}/entries/${brideEntry}`, { version: 99, title: 'X' });
+    expect(r.status).toBe(409);
+  });
+
+  it('owner dashboard counts everything', async () => {
+    const dash = await call(owner, 'GET', `/weddings/${wid}/dashboard`);
+    expect(dash.json.committed).toBe(1_60_000_00);
+    expect(dash.json.paid).toBe(40_000_00);
+    expect(dash.json.bySide.groom.paid).toBe(40_000_00);
+  });
+
+  it('activity feed is filtered to what you can see', async () => {
+    const v = await call(vikram, 'GET', `/weddings/${wid}/activity`);
+    expect(v.json.some((a: any) => a.summary.includes('Mandap flowers'))).toBe(false);
+    const o = await call(owner, 'GET', `/weddings/${wid}/activity`);
+    expect(o.json.some((a: any) => a.summary.includes('Mandap flowers'))).toBe(true);
+  });
+});
+
+describe('approvals', () => {
+  it('payments above the threshold by members wait for approval', async () => {
+    await call(owner, 'PATCH', `/weddings/${wid}`, { approvalThreshold: 5_000_00 });
+    const helperPhone = phone();
+    await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Neha', phone: helperPhone, role: 'member', side: 'bride', grants: [{ sectionId: catering, level: 'write', scope: 'all' }] });
+    const neha = await login(helperPhone, 'Neha');
+    const e = await call(neha, 'POST', `/weddings/${wid}/sections/${catering}/entries`, { title: 'Halwai advance', finalAmount: 2_00_000_00 });
+    const p = await call(neha, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 50_000_00, paidOn: '2026-12-02', mode: 'bank' });
+    expect(p.json.pending).toBe(true);
+    expect(p.json.entry.paid).toBe(0);
+    const pid = p.json.paymentId;
+    expect((await call(neha, 'POST', `/weddings/${wid}/entries/payments/${pid}/approve`)).status).toBe(403);
+    const ok = await call(owner, 'POST', `/weddings/${wid}/entries/payments/${pid}/approve`);
+    expect(ok.json.paid).toBe(50_000_00);
+    expect(ok.json.status).toBe('partly_paid');
+  });
+});
+
+describe('sections & columns', () => {
+  it('owner adds a custom section with columns, side admin cannot', async () => {
+    const r = await call(owner, 'POST', `/weddings/${wid}/sections`, { name: 'Rented Items', type: 'expense', columns: [{ label: 'Return date', type: 'date' }, { label: 'Deposit', type: 'currency' }] });
+    expect(r.status).toBe(201);
+    const d = await call(owner, 'GET', `/weddings/${wid}/sections/${r.json.id}`);
+    expect(d.json.columns.map((c: any) => c.key)).toEqual(expect.arrayContaining(['return_date', 'deposit']));
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/sections`, { name: 'Nope' })).status).toBe(403);
+  });
+
+  it('system columns cannot be deleted; default sections with data must be archived', async () => {
+    const d = await call(owner, 'GET', `/weddings/${wid}/sections/${decor}`);
+    const title = d.json.columns.find((c: any) => c.key === 'title');
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/sections/${decor}/columns/${title.id}`)).status).toBe(409);
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/sections/${decor}`)).status).toBe(409);
+  });
+
+  it('custom values are type-checked and hidden columns stay hidden', async () => {
+    const d = await call(owner, 'GET', `/weddings/${wid}/sections/${decor}`);
+    expect(d.json.columns.some((c: any) => c.key === 'theme')).toBe(true);
+    const bad = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'X', data: { mandap: 'yes' } });
+    expect(bad.status).toBe(422);
+    const v = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}`);
+    expect(v.json.columns.some((c: any) => c.key === 'final_amount')).toBe(false);
+  });
+});
+
+describe('custom money columns follow "No money"', () => {
+  it('Vikram cannot see or write a currency column added to Decor after his grant', async () => {
+    const col = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/columns`, { label: 'Advance', type: 'currency' });
+    expect(col.status).toBe(201);
+    await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Stage lights', side: 'groom', data: { advance: 5_000_00 } });
+    const d = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}`);
+    expect(d.json.columns.some((c: any) => c.key === 'advance')).toBe(false);
+    const list = await call(vikram, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    const lights = list.json.find((e: any) => e.title === 'Stage lights');
+    expect(lights).toBeDefined();
+    expect('advance' in lights.data).toBe(false);
+    const w = await call(vikram, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Y', data: { advance: 100 } });
+    expect(w.status).toBe(403);
+  });
+});
+
+describe('own tasks by default', () => {
+  it('a helper with no Tasks grant sees a task assigned to him and can tick it off', async () => {
+    const tasks = (await call(owner, 'GET', `/weddings/${wid}/sections`)).json.find((s: any) => s.key === 'tasks').id;
+    const people = await call(owner, 'GET', `/weddings/${wid}/members`);
+    const vik = people.json.find((m: any) => m.name === 'Vikram');
+    const t = await call(owner, 'POST', `/weddings/${wid}/sections/${tasks}/entries`, { title: 'Collect safas', side: 'groom', assigneeIds: [vik.id] });
+    expect(t.status).toBe(201);
+    const mine = await call(vikram, 'GET', `/weddings/${wid}/my-tasks`);
+    expect(mine.json.map((x: any) => x.id)).toEqual([t.json.id]);
+    const done = await call(vikram, 'PATCH', `/weddings/${wid}/entries/${t.json.id}`, { version: t.json.version, status: 'done' });
+    expect(done.status).toBe(200);
+    // ...but not the seeded ritual tasks nobody assigned to him
+    const all = await call(vikram, 'GET', `/weddings/${wid}/sections/${tasks}/entries`);
+    expect(all.json.length).toBe(1);
+  });
+});
+
+describe('side lock: only the owner sees both sides', () => {
+  it('a side admin given "all" scope by the owner still never sees the other side', async () => {
+    const people = await call(owner, 'GET', `/weddings/${wid}/members`);
+    const admin = people.json.find((m: any) => m.name === 'Mr Sharma');
+    expect((await call(owner, 'PUT', `/weddings/${wid}/members/${admin.id}/grants`, { grants: [{ sectionId: jewellery, level: 'read', scope: 'all' }] })).status).toBe(200);
+    await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/entries`, { title: 'Bride necklace', side: 'bride', finalAmount: 3_00_000_00 });
+    const groomPiece = await call(owner, 'POST', `/weddings/${wid}/sections/${jewellery}/entries`, { title: 'Groom kada', side: 'groom', finalAmount: 80_000_00 });
+    const list = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
+    expect(list.json.map((e: any) => e.title)).toEqual(['Groom kada']);
+    expect((await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${groomPiece.json.id}`)).status).toBe(200);
+    const decorList = await call(groomAdmin, 'GET', `/weddings/${wid}/sections/${decor}/entries`);
+    expect(decorList.json.some((e: any) => e.title === 'Mandap flowers')).toBe(false);
+  });
+
+  it('side admins do not see the other side\'s people or their access changes', async () => {
+    const people = await call(groomAdmin, 'GET', `/weddings/${wid}/members`);
+    const names = people.json.map((m: any) => m.name);
+    expect(names).toContain('Priya'); // the owner
+    expect(names).toContain('Vikram');
+    expect(names).not.toContain('Neha'); // bride-side helper
+    const neha = (await call(owner, 'GET', `/weddings/${wid}/members`)).json.find((m: any) => m.name === 'Neha');
+    expect((await call(groomAdmin, 'GET', `/weddings/${wid}/members/${neha.id}/grants`)).status).toBe(404);
+    const feed = await call(groomAdmin, 'GET', `/weddings/${wid}/activity`);
+    expect(feed.json.some((a: any) => a.summary.includes('Neha'))).toBe(false);
+  });
+
+  it('the owner sees both sides', async () => {
+    const list = await call(owner, 'GET', `/weddings/${wid}/sections/${jewellery}/entries`);
+    expect(list.json.map((e: any) => e.title).sort()).toEqual(['Bride necklace', 'Groom kada']);
+  });
+});
+
+describe('two people editing at the same moment', () => {
+  it('only one of several simultaneous edits of the same version wins; the rest get 409', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Phoolwala', side: 'shared', finalAmount: 10_000_00 });
+    const v = e.json.version;
+    const results = await Promise.all(
+      [1, 2, 3, 4, 5].map((i) => call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: v, finalAmount: i * 1_000_00 })),
+    );
+    expect(results.filter((r) => r.status === 200)).toHaveLength(1);
+    expect(results.filter((r) => r.status === 409)).toHaveLength(4);
+  });
+
+  it('two approvers clicking at once: one approves, the other is told it is done', async () => {
+    const helperPhone = phone();
+    await call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Kiran', phone: helperPhone, role: 'member', side: 'groom', grants: [{ sectionId: decor, level: 'write', scope: 'side' }] });
+    const kiran = await login(helperPhone, 'Kiran');
+    const e = await call(kiran, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Ghodi', finalAmount: 50_000_00 });
+    const p = await call(kiran, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 20_000_00, paidOn: '2026-12-03', mode: 'cash' });
+    expect(p.json.pending).toBe(true);
+    const [a, b] = await Promise.all([
+      call(owner, 'POST', `/weddings/${wid}/entries/payments/${p.json.paymentId}/approve`),
+      call(groomAdmin, 'POST', `/weddings/${wid}/entries/payments/${p.json.paymentId}/approve`),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    const after = await call(owner, 'GET', `/weddings/${wid}/entries/${e.json.id}`);
+    expect(after.json.paid).toBe(20_000_00); // counted once
+  });
+
+  it('the same phone invited twice at once joins only once', async () => {
+    const p = phone();
+    const [a, b] = await Promise.all([
+      call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Twin', phone: p, role: 'member', side: 'bride' }),
+      call(owner, 'POST', `/weddings/${wid}/members`, { name: 'Twin', phone: p, role: 'member', side: 'bride' }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+  });
+});

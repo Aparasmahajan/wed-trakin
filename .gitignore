@@ -1,0 +1,10 @@
+node_modules/
+.turbo/
+dist/
+.expo/
+web-build/
+*.log
+.env
+.env.local
+apps/mobile/android/
+apps/mobile/ios/
