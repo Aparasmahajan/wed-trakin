@@ -5,10 +5,11 @@ import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { EntryForm } from '../../../../components/EntryForm';
 import { openReceipt, Receipts } from '../../../../components/Receipts';
 import { EntryHistory } from '../../../../components/EntryHistory';
+import { sendOrQueue } from '../../../../lib/offline';
 import { BudgetBar, LoadingScreen, useToast } from '../../../../components/motion';
 import { Button, Card, Divider, ErrorNote, IconButton, Money, Pill, Row, Screen, SidePill, StatusPill, T } from '../../../../components/ui';
 import { fmtDate, useMe } from '../../../../lib/hooks';
-import { useDeleteEntry, useEntry, useFunctions, useMembers, usePaymentAction, useSection, useUpdateEntry } from '../../../../lib/query';
+import { useDeleteEntry, useEntry, useFunctions, useMembers, usePaymentAction, useSection } from '../../../../lib/query';
 import { space, useColors } from '../../../../lib/theme';
 
 const MODE = { cash: 'Cash', upi: 'UPI', card: 'Card', bank: 'Bank transfer', cheque: 'Cheque' } as const;
@@ -29,7 +30,7 @@ export default function EntryScreen() {
   const section = useSection(wid, q.data?.sectionId ?? '');
   const fns = useFunctions(wid);
   const members = useMembers(wid);
-  const update = useUpdateEntry(wid, eid);
+  const [saving, setSaving] = useState(false);
   const remove = useDeleteEntry(wid);
   const payAction = usePaymentAction(wid);
   const toast = useToast();
@@ -57,14 +58,21 @@ export default function EntryScreen() {
           initial={e}
           mySide={me?.side ?? 'shared'}
           submitLabel="Save changes"
-          busy={update.isPending}
+          busy={saving}
           onSubmit={async ({ entry }) => {
+            setSaving(true);
             try {
-              await update.mutateAsync({ ...entry, version: e.version });
+              const r = await sendOrQueue({ weddingId: wid, method: 'PATCH', path: `/weddings/${wid}/entries/${e.id}`, body: { ...entry, version: e.version }, label: `Edit “${e.title}”`, kind: 'edit', sectionId: e.sectionId, entryId: e.id });
               setEditing(false);
-              toast('Saved');
+              if (r.queued) toast("Saved on this phone — it will sync when you're back online");
+              else {
+                await refresh();
+                toast('Saved');
+              }
             } catch (err) {
               toast((err as Error).message, 'error');
+            } finally {
+              setSaving(false);
             }
           }}
         />

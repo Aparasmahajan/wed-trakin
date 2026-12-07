@@ -1,4 +1,6 @@
 import { Stack, useLocalSearchParams } from 'expo-router';
+import { View } from 'react-native';
+import { OfflineBanner } from '../../../components/OfflineBanner';
 import { WeddingIdContext } from '../../../lib/hooks';
 import { font, useColors } from '../../../lib/theme';
 
@@ -7,6 +9,7 @@ export default function WeddingStack() {
   const { wid } = useLocalSearchParams<{ wid: string }>();
   return (
     <WeddingIdContext.Provider value={wid ?? null}>
+    <View style={{ flex: 1 }}>
     <Stack
       screenOptions={{
         headerStyle: { backgroundColor: c.paper },
@@ -24,7 +27,10 @@ export default function WeddingStack() {
       <Stack.Screen name="function-edit" options={{ presentation: 'modal', title: 'Function' }} />
       <Stack.Screen name="pay" options={{ presentation: 'modal', title: 'Record payment' }} />
       <Stack.Screen name="trash" options={{ title: 'Archived & deleted' }} />
+      <Stack.Screen name="outbox" options={{ title: 'Waiting to sync' }} />
     </Stack>
+    {wid ? <OfflineBanner wid={wid} /> : null}
+    </View>
     </WeddingIdContext.Provider>
   );
 }

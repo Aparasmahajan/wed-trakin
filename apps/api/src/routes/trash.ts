@@ -99,7 +99,10 @@ export async function purgeExpired(now = Date.now()) {
   const attachments = store.find('attachments', (a) => entries.has(a.entryId) || expired(a.deletedAt));
   const columns = store.find('columns', (x) => sections.has(x.sectionId));
   const grants = store.find('grants', (g) => sections.has(g.sectionId));
+  // Housekeeping: saved answers for offline retries are only needed for a week
+  const keys = store.find('idempotency_keys', (k) => now - k.createdAt.getTime() > 7 * DAY);
   const total = sections.size + entries.size + payments.length + attachments.length;
+  if (keys.length) await store.tx((tx) => keys.forEach((k) => tx.remove('idempotency_keys', k.id)));
   if (!total) return { removed: 0 };
   await store.tx((tx) => {
     for (const a of attachments) tx.remove('attachments', a.id);

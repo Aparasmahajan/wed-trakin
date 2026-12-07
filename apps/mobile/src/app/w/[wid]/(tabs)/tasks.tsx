@@ -1,19 +1,23 @@
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, View } from 'react-native';
 import Animated, { FadeInDown, LinearTransition } from 'react-native-reanimated';
 import type { EntryDTO } from '@shaadi/core';
-import { LoadingScreen, SplashCheck, useCelebrate } from '../../../../components/motion';
+import { LoadingScreen, SplashCheck, useCelebrate, useToast } from '../../../../components/motion';
 import { Button, Card, Chips, Empty, ErrorNote, Row, T } from '../../../../components/ui';
 import { fmtDate, useMe } from '../../../../lib/hooks';
-import { useEntries, useFunctions, useMyTasks, useSections, useUpdateEntry } from '../../../../lib/query';
+import { queryClient, useEntries, useFunctions, useMyTasks, useSections } from '../../../../lib/query';
+import { sendOrQueue } from '../../../../lib/offline';
 import { space, useColors } from '../../../../lib/theme';
 
 function TaskItem({ t, wid, fn }: { t: EntryDTO; wid: string; fn?: string }) {
   const c = useColors();
-  const update = useUpdateEntry(wid, t.id);
   const celebrate = useCelebrate();
-  const done = t.status === 'done';
+  const toast = useToast();
+  // Shown at once, even offline; the server's answer takes over when it arrives
+  const [optimistic, setOptimistic] = useState<boolean | null>(null);
+  useEffect(() => setOptimistic(null), [t.version]);
+  const done = optimistic ?? t.status === 'done';
   const overdue = !done && t.dueDate && t.dueDate < new Date().toISOString().slice(0, 10);
   return (
     <Animated.View layout={LinearTransition.springify().damping(20)}>
@@ -23,7 +27,15 @@ function TaskItem({ t, wid, fn }: { t: EntryDTO; wid: string; fn?: string }) {
             checked={done}
             disabled={!t.canEdit}
             onToggle={() => {
-              update.mutate({ version: t.version, status: done ? 'todo' : 'done' });
+              setOptimistic(!done);
+              sendOrQueue({ weddingId: wid, method: 'PATCH', path: `/weddings/${wid}/entries/${t.id}`, body: { version: t.version, status: done ? 'todo' : 'done' }, label: `${done ? 'Reopen' : 'Tick off'} “${t.title}”`, kind: 'edit', sectionId: t.sectionId, entryId: t.id })
+                .then((r) => {
+                  if (!r.queued) void queryClient.invalidateQueries({ queryKey: ['w', wid] });
+                })
+                .catch((e: Error) => {
+                  setOptimistic(null);
+                  toast(e.message, 'error');
+                });
               if (!done) celebrate();
             }}
           />
@@ -47,7 +59,7 @@ export default function Tasks() {
   const sections = useSections(wid);
   const taskSection = sections.data?.find((s) => s.type === 'task');
   // Grouping by function needs every task, so load all pages
-  const all = useEntries(wid, taskSection?.id ?? '__none__', { all: true });
+  const all = useEntries(wid, taskSection?.id ?? '__none__', { all: true, enabled: !!taskSection });
   const fns = useFunctions(wid);
   const fnName = useMemo(() => new Map(fns.data?.map((f) => [f.id, f.name])), [fns.data]);
 

@@ -2,12 +2,15 @@ import Constants from 'expo-constants';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Platform } from 'react-native';
 import type { AuthTokensDTO, UserDTO } from '@shaadi/core';
-import { configureAuth, get, post, setTokens, type Tokens } from './api';
+import { ApiError, configureAuth, get, post, setTokens, type Tokens } from './api';
+import { loadOutbox } from './offline';
 import { storage } from './storage';
 import { queryClient } from './query';
 
 const TOKEN_KEY = 'shaadi.token';
 const REFRESH_KEY = 'shaadi.refresh';
+/** Last known user, so the app opens without internet */
+const USER_KEY = 'shaadi.user';
 
 /** Shown in "Logged-in devices" */
 const deviceLabel = () => (Platform.OS === 'web' ? 'Web browser' : (Constants.deviceName ?? (Platform.OS === 'android' ? 'Android phone' : 'Phone')));
@@ -50,6 +53,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
     queryClient.clear();
     await saveTokens(null);
+    await storage.remove(USER_KEY);
   }, []);
 
   const logout = useCallback(async () => {
@@ -64,11 +68,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const t = await readTokens();
       if (t) {
         setTokens(t);
+        const cached = await storage.get(USER_KEY);
+        if (cached) {
+          // Open straight away (also offline); check with the server in the background
+          setUser(JSON.parse(cached) as UserDTO);
+          setReady(true);
+        }
         try {
-          setUser(await get<UserDTO>('/me'));
-        } catch {
-          // Offline: keep the tokens and try again next launch; logged out: already cleared
-          setTokens(null);
+          const me = await get<UserDTO>('/me');
+          setUser(me);
+          await storage.set(USER_KEY, JSON.stringify(me));
+        } catch (e) {
+          // Offline: carry on with what we have. Logged out (401): already cleared.
+          if ((e as ApiError).status !== 0 && !cached) setTokens(null);
         }
       } else {
         await saveTokens(null);
@@ -76,6 +88,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setReady(true);
     })();
   }, [clearLocal]);
+
+  // Each account has its own offline outbox
+  useEffect(() => {
+    void loadOutbox(user?.id ?? null);
+  }, [user?.id]);
 
   const value = useMemo<AuthState>(
     () => ({
@@ -87,6 +104,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const t = { token: r.token, refreshToken: r.refreshToken };
         setTokens(t);
         await saveTokens(t);
+        await storage.set(USER_KEY, JSON.stringify(r.user));
         setUser(r.user);
       },
       logout,

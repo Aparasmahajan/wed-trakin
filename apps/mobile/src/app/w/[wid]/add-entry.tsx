@@ -4,9 +4,10 @@ import { View } from 'react-native';
 import { EntryForm } from '../../../components/EntryForm';
 import { LoadingScreen, useCelebrate, useToast } from '../../../components/motion';
 import { Card, Empty, Row, Screen, SectionBadge, T } from '../../../components/ui';
-import { post } from '../../../lib/api';
 import { todayISO, useMe } from '../../../lib/hooks';
-import { useCreateEntry, useFunctions, useMembers, useSection, useSections } from '../../../lib/query';
+import type { EntryDTO } from '@shaadi/core';
+import { newId, sendOrQueue } from '../../../lib/offline';
+import { useFunctions, useMembers, useSection, useSections } from '../../../lib/query';
 import { queryClient } from '../../../lib/query';
 import { space } from '../../../lib/theme';
 
@@ -47,7 +48,6 @@ function AddToSection({ wid, sid, mySide }: { wid: string; sid: string; mySide: 
   const section = useSection(wid, sid);
   const fns = useFunctions(wid);
   const members = useMembers(wid);
-  const create = useCreateEntry(wid, sid);
   const toast = useToast();
   const celebrate = useCelebrate();
   const [busy, setBusy] = useState(false);
@@ -69,16 +69,19 @@ function AddToSection({ wid, sid, mySide }: { wid: string; sid: string; mySide: 
         onSubmit={async ({ entry, payNow }) => {
           setBusy(true);
           try {
-            const e = await create.mutateAsync(entry);
-            if (payNow) {
-              const r = await post<{ pending: boolean; status: string }>(`/weddings/${wid}/entries/${e.id}/payments`, { amount: payNow.amount, mode: payNow.mode, paidOn: todayISO() });
-              await queryClient.invalidateQueries({ queryKey: ['w', wid] });
-              if (r.pending) toast('Saved — the payment is waiting for approval');
-              else {
-                celebrate();
-                toast(`${e.title} — paid in full 🌼`);
-              }
-            } else toast(`Added "${e.title}"`);
+            // The id is made here so a payment saved offline can point at this entry
+            const id = newId();
+            const created = await sendOrQueue<EntryDTO>({ weddingId: wid, method: 'POST', path: `/weddings/${wid}/sections/${sid}/entries`, body: { ...entry, id }, label: `Add “${entry.title}” to ${s.name}`, kind: 'entry', sectionId: sid, entryId: id });
+            const paid = payNow
+              ? await sendOrQueue<{ pending: boolean; status: string }>({ weddingId: wid, method: 'POST', path: `/weddings/${wid}/entries/${id}/payments`, body: { amount: payNow.amount, mode: payNow.mode, paidOn: todayISO() }, label: `Payment on “${entry.title}”`, kind: 'payment', sectionId: sid, entryId: id })
+              : null;
+            await queryClient.invalidateQueries({ queryKey: ['w', wid] });
+            if (created.queued || paid?.queued) toast("Saved on this phone — it will sync when you're back online");
+            else if (paid && !paid.queued && paid.result.pending) toast('Saved — the payment is waiting for approval');
+            else if (paid) {
+              celebrate();
+              toast(`${entry.title} — paid in full 🌼`);
+            } else toast(`Added "${entry.title}"`);
             router.back();
           } catch (err) {
             toast((err as Error).message, 'error');

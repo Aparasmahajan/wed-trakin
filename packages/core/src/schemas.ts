@@ -149,6 +149,10 @@ export type CreateWeddingInput = z.infer<typeof createWeddingSchema>;
 export type FunctionInput = z.infer<typeof functionSchema>;
 export type SectionInput = z.infer<typeof sectionInputSchema>;
 export type EntryInput = z.infer<typeof entryInputSchema>;
+
+/** Creating an entry may name its id (made on the phone), so offline follow-ups like a payment can refer to it. */
+export const entryCreateSchema = entryInputSchema.extend({ id: uuid.optional() });
+export type EntryCreateInput = z.infer<typeof entryCreateSchema>;
 export type PaymentInput = z.infer<typeof paymentInputSchema>;
 export type GrantInput = z.infer<typeof grantInputSchema>;
 export type InviteInput = z.infer<typeof inviteSchema>;

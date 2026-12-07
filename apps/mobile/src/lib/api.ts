@@ -88,7 +88,7 @@ function refresh(): Promise<boolean> {
   return refreshing;
 }
 
-async function send(method: string, path: string, body: unknown) {
+async function send(method: string, path: string, body: unknown, extra: Record<string, string> = {}) {
   // FormData (file uploads) sets its own multipart content type
   const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
   try {
@@ -97,6 +97,7 @@ async function send(method: string, path: string, body: unknown) {
       headers: {
         ...(isForm ? {} : { 'content-type': 'application/json' }),
         ...(tokens ? { authorization: `Bearer ${tokens.token}` } : {}),
+        ...extra,
       },
       body: body === undefined ? undefined : isForm ? (body as FormData) : JSON.stringify(body),
     });
@@ -105,13 +106,13 @@ async function send(method: string, path: string, body: unknown) {
   }
 }
 
-export async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  let res = await send(method, path, body);
+export async function api<T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  let res = await send(method, path, body, headers);
   let json = await res.json().catch(() => ({}));
   // Access tokens last 15 minutes: refresh quietly and try once more
   if (res.status === 401 && json?.error?.code === 'token_expired' && tokens) {
     if (await refresh()) {
-      res = await send(method, path, body);
+      res = await send(method, path, body, headers);
       json = await res.json().catch(() => ({}));
     }
   }

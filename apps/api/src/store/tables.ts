@@ -199,6 +199,14 @@ export interface SentReminderRow {
   at: Date;
 }
 
+/** Saved answers to requests sent with an Idempotency-Key, so offline retries apply once. id = userId:key */
+export interface IdempotencyRow {
+  id: string;
+  status: number;
+  body: unknown;
+  createdAt: Date;
+}
+
 /** Append-only audit trail. `meta` holds what's needed to filter visibility. */
 export interface ActivityRow {
   id: string;
@@ -230,6 +238,7 @@ export interface Tables {
   attachments: AttachmentRow;
   push_tokens: PushTokenRow;
   sent_reminders: SentReminderRow;
+  idempotency_keys: IdempotencyRow;
 }
 export type TableName = keyof Tables;
 
@@ -393,6 +402,7 @@ export const TABLES: { [T in TableName]: Spec<Tables[T]> } = {
   },
   push_tokens: { id: 'str', userId: 'str', sessionId: 'str', token: 'str', platform: 'str', createdAt: 'ts' },
   sent_reminders: { id: 'str', at: 'ts' },
+  idempotency_keys: { id: 'str', status: 'num', body: 'json', createdAt: 'ts' },
 };
 
 /** Values filled in on insert when not given (`id` is always generated if missing). */
@@ -442,4 +452,5 @@ export const DEFAULTS: { [T in TableName]: () => Partial<Tables[T]> } = {
   attachments: () => ({ paymentId: null, createdAt: new Date(), deletedAt: null }),
   push_tokens: () => ({ platform: 'android', createdAt: new Date() }),
   sent_reminders: () => ({ at: new Date() }),
+  idempotency_keys: () => ({ createdAt: new Date() }),
 };

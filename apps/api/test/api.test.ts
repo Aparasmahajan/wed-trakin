@@ -10,10 +10,10 @@ import { store } from '../src/store';
 let n = 0;
 const phone = () => `9${String(Date.now()).slice(-6)}${String(n++).padStart(3, '0')}`;
 
-async function call(token: string | null, method: string, path: string, body?: unknown) {
+async function call(token: string | null, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
   const res = await app.request(`/v1${path}`, {
     method,
-    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}), ...extraHeaders },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const json = (await res.json()) as any;
@@ -879,5 +879,54 @@ describe('push notifications', () => {
     await push.flushPush();
     expect(store.find('push_tokens', (t) => t.token === tok('vikram')).length).toBe(0);
     push.setPushSender(sender);
+  });
+});
+
+
+describe('offline retries (Idempotency-Key) and phone-made ids', () => {
+  const { randomUUID } = require('node:crypto') as typeof import('node:crypto');
+  it('browsers may send the Idempotency-Key header (CORS)', async () => {
+    const res = await app.request('/v1/weddings/x/sections/y/entries', {
+      method: 'OPTIONS',
+      headers: { origin: 'http://localhost:8081', 'access-control-request-method': 'POST', 'access-control-request-headers': 'idempotency-key,content-type' },
+    });
+    expect(res.headers.get('access-control-allow-headers')?.toLowerCase()).toContain('idempotency-key');
+  });
+  it('the same create sent twice makes one entry; a payment sent twice counts once', async () => {
+    const id = randomUUID();
+    const key = { 'idempotency-key': `k-${randomUUID()}` };
+    const a = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { id, title: 'Offline: flower car', side: 'groom', finalAmount: 8_000_00 }, key);
+    const b = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { id, title: 'Offline: flower car', side: 'groom', finalAmount: 8_000_00 }, key);
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    expect(a.json.id).toBe(id);
+    expect(b.json.id).toBe(id);
+    expect(store.find('entries', (e) => e.title === 'Offline: flower car').length).toBe(1);
+
+    const pk = { 'idempotency-key': `p-${randomUUID()}` };
+    const pay = { amount: 2_000_00, paidOn: '2026-12-06', mode: 'cash' };
+    await call(owner, 'POST', `/weddings/${wid}/entries/${id}/payments`, pay, pk);
+    const again = await call(owner, 'POST', `/weddings/${wid}/entries/${id}/payments`, pay, pk);
+    expect(again.status).toBe(201);
+    expect((await call(owner, 'GET', `/weddings/${wid}/entries/${id}`)).json.paid).toBe(2_000_00);
+  });
+
+  it('an offline edit that lost the race stays a conflict on every retry (never auto-merged)', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Lights', side: 'groom', finalAmount: 1_000_00 });
+    await call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: e.json.version, finalAmount: 2_000_00 });
+    const key = { 'idempotency-key': `e-${randomUUID()}` };
+    const stale = await call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: e.json.version, finalAmount: 9_000_00 }, key);
+    expect(stale.status).toBe(409);
+    expect((await call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: e.json.version, finalAmount: 9_000_00 }, key)).status).toBe(409);
+    expect((await call(owner, 'GET', `/weddings/${wid}/entries/${e.json.id}`)).json.finalAmount).toBe(2_000_00);
+  });
+
+  it('keys belong to one person, must look like keys, and ids cannot be reused', async () => {
+    const key = { 'idempotency-key': `shared-${randomUUID()}` };
+    const a = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Mine', side: 'groom' }, key);
+    const b = await call(groomAdmin, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Theirs', side: 'groom' }, key);
+    expect(a.json.id).not.toBe(b.json.id);
+    expect((await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'X' }, { 'idempotency-key': 'bad key!' })).status).toBe(400);
+    expect((await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { id: a.json.id, title: 'Dup', side: 'groom' })).status).toBe(409);
   });
 });

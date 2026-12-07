@@ -28,7 +28,11 @@ import { del, get, patch, post, put, upload } from './api';
 
 export const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 20_000, retry: (n, e: any) => n < 2 && e?.status !== 403 && e?.status !== 404 },
+    // gcTime matches how long the saved copy on the phone is kept (offline use)
+    queries: { staleTime: 20_000, gcTime: 7 * 24 * 3600_000, retry: (n, e: any) => n < 2 && e?.status !== 0 && e?.status !== 403 && e?.status !== 404 },
+    // Don't sit waiting for a connection: fail with "you're offline" (changes that
+    // should survive being offline go through the outbox instead)
+    mutations: { networkMode: 'always' },
   },
 });
 
@@ -84,7 +88,7 @@ function usePaged<T>(queryKey: readonly unknown[], path: string, opts: { all?: b
   return { ...q, data, loadMore };
 }
 
-export const useEntries = (w: string, s: string, opts: { all?: boolean } = {}) => usePaged<EntryDTO>(k.entries(w, s), `/weddings/${w}/sections/${s}/entries`, opts);
+export const useEntries = (w: string, s: string, opts: { all?: boolean; enabled?: boolean } = {}) => usePaged<EntryDTO>(k.entries(w, s), `/weddings/${w}/sections/${s}/entries`, opts);
 export const useEntry = (w: string, e: string) => useQuery({ queryKey: k.entry(w, e), queryFn: () => get<EntryDTO>(`/weddings/${w}/entries/${e}`) });
 export const useFunctions = (w: string) => useQuery({ queryKey: k.functions(w), queryFn: () => get<FunctionDTO[]>(`/weddings/${w}/functions`) });
 export const useMembers = (w: string) => useQuery({ queryKey: k.members(w), queryFn: () => get<MemberDTO[]>(`/weddings/${w}/members`) });
@@ -102,27 +106,9 @@ export function useCreateWedding() {
   });
 }
 
-export function useCreateEntry(w: string, s: string) {
-  const inv = useInvalidateWedding(w);
-  return useMutation({ mutationFn: (b: EntryInput) => post<EntryDTO>(`/weddings/${w}/sections/${s}/entries`, b), onSuccess: inv });
-}
-
-export function useUpdateEntry(w: string, e: string) {
-  const inv = useInvalidateWedding(w);
-  return useMutation({ mutationFn: (b: Partial<EntryInput> & { version: number }) => patch<EntryDTO>(`/weddings/${w}/entries/${e}`, b), onSuccess: inv });
-}
-
 export function useDeleteEntry(w: string) {
   const inv = useInvalidateWedding(w);
   return useMutation({ mutationFn: (e: string) => del(`/weddings/${w}/entries/${e}`), onSuccess: inv });
-}
-
-export function useAddPayment(w: string, e: string) {
-  const inv = useInvalidateWedding(w);
-  return useMutation({
-    mutationFn: (b: PaymentInput) => post<{ paymentId: string; status: string; pending: boolean; entry: EntryDTO }>(`/weddings/${w}/entries/${e}/payments`, b),
-    onSuccess: inv,
-  });
 }
 
 /** Uploads a receipt (FormData with `file`, optional `paymentId`); the server answers with the updated entry. */

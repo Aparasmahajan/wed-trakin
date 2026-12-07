@@ -1,6 +1,8 @@
 import { Fraunces_600SemiBold } from '@expo-google-fonts/fraunces';
 import { Hind_400Regular, Hind_500Medium, Hind_600SemiBold } from '@expo-google-fonts/hind';
-import { QueryClientProvider } from '@tanstack/react-query';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
+import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
@@ -15,6 +17,15 @@ import { queryClient } from '../lib/query';
 import { font, useColors } from '../lib/theme';
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+
+/** The last data seen is kept on the phone, so the app opens and reads offline. Cleared on logout. */
+const persister = createAsyncStoragePersister({ storage: AsyncStorage, key: 'shaadi.cache', throttleTime: 2000 });
+const persistOptions = {
+  persister,
+  maxAge: 7 * 24 * 3600_000,
+  buster: 'v1',
+  dehydrateOptions: { shouldDehydrateQuery: (q: { state: { status: string } }) => q.state.status === 'success' },
+};
 
 function Navigator() {
   const { ready, user } = useAuth();
@@ -55,7 +66,7 @@ export default function RootLayout() {
   if (!loaded && !error) return null;
   return (
     <SafeAreaProvider>
-      <QueryClientProvider client={queryClient}>
+      <PersistQueryClientProvider client={queryClient} persistOptions={persistOptions}>
         <AuthProvider>
           <ToastProvider>
             <CelebrateProvider>
@@ -64,7 +75,7 @@ export default function RootLayout() {
             </CelebrateProvider>
           </ToastProvider>
         </AuthProvider>
-      </QueryClientProvider>
+      </PersistQueryClientProvider>
     </SafeAreaProvider>
   );
 }

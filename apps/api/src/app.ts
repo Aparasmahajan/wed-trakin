@@ -18,7 +18,7 @@ import { weddingRoutes, weddingScoped } from './routes/weddings';
 export const app = new Hono<{ Variables: AuthVars }>();
 
 if (process.env.NODE_ENV !== 'test') app.use('*', logger());
-app.use('*', cors({ origin: (o) => o ?? '*', allowHeaders: ['authorization', 'content-type'], allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] }));
+app.use('*', cors({ origin: (o) => o ?? '*', allowHeaders: ['authorization', 'content-type', 'idempotency-key'], allowMethods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'] }));
 
 // Every request waits for the spreadsheet to be loaded (only slow on the first one)
 app.use('*', async (_c, next) => {
@@ -34,6 +34,34 @@ v1.route('/invites', inviteRoutes);
 v1.use('/me', requireAuth);
 v1.use('/weddings/*', requireAuth);
 v1.use('/weddings', requireAuth);
+
+/**
+ * Offline changes are re-sent until they get through. With an Idempotency-Key header,
+ * the first answer is saved and every repeat gets that same answer: applied once.
+ */
+const IDEMPOTENCY_TTL_MS = 7 * 24 * 3600_000;
+v1.use('/weddings/*', async (c, next) => {
+  const key = c.req.header('idempotency-key');
+  if (!key || c.req.method === 'GET') return next();
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(key)) throw new ApiError(400, 'bad_idempotency_key', 'Invalid Idempotency-Key');
+  const id = `${c.get('userId')}:${key}`;
+  const hit = store.get('idempotency_keys', id);
+  if (hit && Date.now() - hit.createdAt.getTime() < IDEMPOTENCY_TTL_MS) {
+    c.header('idempotent-replay', 'true');
+    return c.json(hit.body as object, hit.status as 200);
+  }
+  await next();
+  const status = c.res.status;
+  // Server hiccups (5xx), logins (401) and rate limits (429) should be retried for real
+  if (status >= 500 || status === 401 || status === 429 || !c.res.headers.get('content-type')?.includes('json')) return;
+  const body = await c.res.clone().json().catch(() => null);
+  await store
+    .tx((tx) => {
+      if (store.get('idempotency_keys', id)) tx.update('idempotency_keys', id, { status, body, createdAt: new Date() });
+      else tx.insert('idempotency_keys', { id, status, body });
+    })
+    .catch((e) => console.error('Could not save idempotency key', e));
+});
 
 v1.get('/me', async (c) => {
   const u = store.get('users', c.get('userId'));

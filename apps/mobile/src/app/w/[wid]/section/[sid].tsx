@@ -1,20 +1,23 @@
 import { router, Stack, useLocalSearchParams } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, FlatList, RefreshControl, View } from 'react-native';
 import Animated, { FadeInDown, LinearTransition } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { EntryDTO } from '@shaadi/core';
 import { BudgetBar, LoadingScreen, SplashCheck, useCelebrate } from '../../../../components/motion';
-import { Card, Chips, Empty, ErrorNote, Fab, IconButton, Money, Row, SectionBadge, SidePill, StatusPill, T } from '../../../../components/ui';
+import { Card, Chips, Empty, ErrorNote, Fab, IconButton, Money, Pill, Row, SectionBadge, SidePill, StatusPill, T } from '../../../../components/ui';
 import { fmtDate, useWid } from '../../../../lib/hooks';
-import { useEntries, useFunctions, useSection, useUpdateEntry } from '../../../../lib/query';
+import { queryClient, useEntries, useFunctions, useSection } from '../../../../lib/query';
+import { sendOrQueue, useOutbox } from '../../../../lib/offline';
 import { sectionHex, sideColor, space, useColors } from '../../../../lib/theme';
 
 function TaskRow({ e, wid, fnName }: { e: EntryDTO; wid: string; fnName?: string }) {
   const c = useColors();
-  const update = useUpdateEntry(wid, e.id);
   const celebrate = useCelebrate();
-  const done = e.status === 'done';
+  // Shown at once, even offline; the server's answer takes over when it arrives
+  const [optimistic, setOptimistic] = useState<boolean | null>(null);
+  useEffect(() => setOptimistic(null), [e.version]);
+  const done = optimistic ?? e.status === 'done';
   return (
     <Card onPress={() => router.push(`/w/${wid}/entry/${e.id}`)} style={{ paddingVertical: 12 }}>
       <Row>
@@ -22,7 +25,12 @@ function TaskRow({ e, wid, fnName }: { e: EntryDTO; wid: string; fnName?: string
           checked={done}
           disabled={!e.canEdit}
           onToggle={() => {
-            update.mutate({ version: e.version, status: done ? 'todo' : 'done' });
+            setOptimistic(!done);
+            sendOrQueue({ weddingId: wid, method: 'PATCH', path: `/weddings/${wid}/entries/${e.id}`, body: { version: e.version, status: done ? 'todo' : 'done' }, label: `${done ? 'Reopen' : 'Tick off'} “${e.title}”`, kind: 'edit', sectionId: e.sectionId, entryId: e.id })
+              .then((r) => {
+                if (!r.queued) void queryClient.invalidateQueries({ queryKey: ['w', wid] });
+              })
+              .catch(() => setOptimistic(null));
             if (!done) celebrate();
           }}
         />
@@ -89,6 +97,8 @@ export default function SectionScreen() {
   // Filtering by function needs the whole list, not just the pages seen so far
   const entries = useEntries(wid, sid, { all: fnFilter !== 'all' });
   const fns = useFunctions(wid);
+  // Entries saved on this phone that haven't reached the server yet
+  const waiting = useOutbox().filter((i) => i.kind === 'entry' && i.sectionId === sid);
 
   const fnName = useMemo(() => new Map(fns.data?.map((f) => [f.id, f.name])), [fns.data]);
   const usedFns = useMemo(() => {
@@ -153,10 +163,20 @@ export default function SectionScreen() {
                 You can view this section. Ask a manager if you need to add things.
               </T>
             ) : null}
+            {waiting.map((i) => (
+              <Card key={i.id} accent={i.status === 'review' ? c.sindoor : c.haldi} onPress={() => router.push(`/w/${wid}/outbox`)}>
+                <Row>
+                  <T v="label" style={{ flex: 1 }}>
+                    {(i.body as { title?: string }).title ?? i.label}
+                  </T>
+                  <Pill text={i.status === 'review' ? 'Needs a look' : 'Waiting to sync'} color={i.status === 'review' ? c.sindoor : c.marigoldDeep} small icon="cloud-upload-outline" />
+                </Row>
+              </Card>
+            ))}
           </View>
         }
         ListEmptyComponent={
-          entries.isLoading ? undefined : (
+          entries.isLoading || waiting.length ? undefined : (
             <Empty icon={s.icon} title={`No ${s.type === 'task' ? 'tasks' : 'entries'} yet`} body={canWrite ? 'Tap the button below to add the first one.' : undefined} />
           )
         }

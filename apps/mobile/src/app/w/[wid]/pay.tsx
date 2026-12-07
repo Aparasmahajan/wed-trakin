@@ -5,7 +5,9 @@ import { PAYMENT_MODES, rupeesToPaise, SIDES, type PaymentMode, type Side } from
 import { LoadingScreen, useCelebrate, useToast } from '../../../components/motion';
 import { AmountField, Button, Chips, Field, Money, Row, Screen, T } from '../../../components/ui';
 import { todayISO, useMe } from '../../../lib/hooks';
-import { useAddPayment, useEntry, useUploadReceipt } from '../../../lib/query';
+import { queryClient } from '../../../lib/query';
+import { useEntry, useUploadReceipt } from '../../../lib/query';
+import { sendOrQueue } from '../../../lib/offline';
 import { pickReceipt, receiptForm, type PickedFile } from '../../../lib/receipts';
 import { sideLabel } from '../../../lib/theme';
 
@@ -15,7 +17,7 @@ export default function Pay() {
   const { eid } = useLocalSearchParams<{ eid: string }>();
   const { wid, me } = useMe();
   const entry = useEntry(wid, eid);
-  const add = useAddPayment(wid, eid);
+  const [saving, setSaving] = useState(false);
   const toast = useToast();
   const celebrate = useCelebrate();
   const balance = entry.data?.balance ?? null;
@@ -39,7 +41,24 @@ export default function Pay() {
 
   const save = async () => {
     try {
-      const r = await add.mutateAsync({ amount: rupeesToPaise(shownAmount), mode, paidOn, fromSide: fromSide ?? defaultSide, note: note || undefined });
+      setSaving(true);
+      const sent = await sendOrQueue<{ paymentId: string; status: string; pending: boolean }>({
+        weddingId: wid,
+        method: 'POST',
+        path: `/weddings/${wid}/entries/${eid}/payments`,
+        body: { amount: rupeesToPaise(shownAmount), mode, paidOn, fromSide: fromSide ?? defaultSide, note: note || undefined },
+        label: `Payment on “${e.title}”`,
+        kind: 'payment',
+        sectionId: e.sectionId,
+        entryId: eid,
+      });
+      if (sent.queued) {
+        toast(receipt ? "Payment saved on this phone. Receipts need internet — add it from the entry later." : "Payment saved on this phone — it will sync when you're back online");
+        router.back();
+        return;
+      }
+      const r = sent.result;
+      await queryClient.invalidateQueries({ queryKey: ['w', wid] });
       if (receipt) {
         // The payment is saved either way; a failed upload can be retried from the entry
         await uploadReceipt.mutateAsync(await receiptForm(receipt, r.paymentId)).catch((err: Error) => toast(`Payment saved, but the receipt didn't upload: ${err.message}`, 'error'));
@@ -52,6 +71,8 @@ export default function Pay() {
       router.back();
     } catch (err) {
       toast((err as Error).message, 'error');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -96,7 +117,7 @@ export default function Pay() {
           )}
         </View>
       ) : null}
-      <Button title="Save payment" onPress={save} loading={add.isPending || uploadReceipt.isPending} disabled={!Number(shownAmount) || !/^\d{4}-\d{2}-\d{2}$/.test(paidOn)} />
+      <Button title="Save payment" onPress={save} loading={saving || uploadReceipt.isPending} disabled={!Number(shownAmount) || !/^\d{4}-\d{2}-\d{2}$/.test(paidOn)} />
     </Screen>
   );
 }

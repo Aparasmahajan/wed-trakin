@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import {
   columnInputSchema,
+  entryCreateSchema,
   entryInputSchema,
   sectionInputSchema,
   sectionPatchSchema,
@@ -318,14 +319,16 @@ export function validateEntryWrite(
 sectionRoutes.post('/:sid/entries', async (c) => {
   const w = c.get('w');
   const { s, acc } = requireLevel(w, c.req.param('sid'), 'write');
-  const body = await parseBody(c, entryInputSchema);
+  const body = await parseBody(c, entryCreateSchema);
   const side: Side = body.side ?? (s.key === 'bridal_wear' ? 'bride' : s.key === 'groom_wear' ? 'groom' : w.member.side);
   const ctx = { side, assigneeIds: body.assigneeIds ?? [], functionId: body.functionId ?? null };
   if (!canCreateEntry(w.ctx, acc, ctx)) throw forbidden('scope_forbidden', 'You can only add entries for your side or functions');
   validateEntryWrite(w, s, acc, body);
 
   const created = await store.tx((tx) => {
+    if (body.id && store.get('entries', body.id)) throw new ApiError(409, 'duplicate_id', 'An entry with this id already exists');
     const e = tx.insert('entries', {
+      ...(body.id && { id: body.id }),
       weddingId: w.wedding.id,
       sectionId: s.id,
       functionId: ctx.functionId,
