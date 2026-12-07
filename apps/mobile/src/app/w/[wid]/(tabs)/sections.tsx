@@ -13,7 +13,7 @@ const levelText = { read: 'View only', write: 'Can edit', manage: 'Manager', non
 
 export default function Sections() {
   const c = useColors();
-  const { wid, ctx, isOwnerish } = useMe();
+  const { wid, ctx, isOwnerish, isSideAdmin } = useMe();
   const q = useSections(wid);
   if (q.isLoading) return <LoadingScreen />;
 
@@ -67,6 +67,7 @@ export default function Sections() {
         })}
       </View>
       {ctx && canCreateSection(ctx) ? <Button title="Add a section" kind="secondary" icon="plus" onPress={() => router.push(`/w/${wid}/new-section`)} /> : null}
+      {isOwnerish || isSideAdmin ? <Button title="Archived & deleted" kind="ghost" icon="delete-restore" onPress={() => router.push(`/w/${wid}/trash`)} /> : null}
     </ScrollView>
   );
 }

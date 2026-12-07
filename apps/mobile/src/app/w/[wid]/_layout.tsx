@@ -23,6 +23,7 @@ export default function WeddingStack() {
       <Stack.Screen name="invite" options={{ presentation: 'modal', title: 'Invite someone' }} />
       <Stack.Screen name="function-edit" options={{ presentation: 'modal', title: 'Function' }} />
       <Stack.Screen name="pay" options={{ presentation: 'modal', title: 'Record payment' }} />
+      <Stack.Screen name="trash" options={{ title: 'Archived & deleted' }} />
     </Stack>
     </WeddingIdContext.Provider>
   );

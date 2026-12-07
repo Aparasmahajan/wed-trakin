@@ -12,6 +12,7 @@ import { functionRoutes } from './routes/functions';
 import { inviteRoutes } from './routes/invites';
 import { memberRoutes } from './routes/members';
 import { sectionRoutes } from './routes/sections';
+import { trashRoutes } from './routes/trash';
 import { weddingRoutes, weddingScoped } from './routes/weddings';
 
 export const app = new Hono<{ Variables: AuthVars }>();
@@ -71,6 +72,7 @@ v1.route('/weddings/:wid/functions', functionRoutes);
 v1.route('/weddings/:wid/sections', sectionRoutes);
 v1.route('/weddings/:wid/entries', entryRoutes);
 v1.route('/weddings/:wid/members', memberRoutes);
+v1.route('/weddings/:wid/trash', trashRoutes);
 app.route('/v1', v1);
 
 app.notFound((c) => c.json({ error: { code: 'not_found', message: 'Not found' } }, 404));

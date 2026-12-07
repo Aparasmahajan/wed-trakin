@@ -215,3 +215,11 @@ export interface ActivityDTO {
   summary: string;
   at: string;
 }
+
+/** Archived sections and the 30-day trash, as one viewer may see and restore them. */
+export interface TrashDTO {
+  days: number;
+  archivedSections: Array<{ id: string; name: string; icon: string; color: string; canRestore: boolean }>;
+  deletedSections: Array<{ id: string; name: string; icon: string; color: string; deletedAt: string; purgeAt: string; deletedByName: string | null }>;
+  deletedEntries: Array<{ id: string; sectionId: string; sectionName: string; title: string; deletedAt: string; purgeAt: string; deletedByName: string | null }>;
+}

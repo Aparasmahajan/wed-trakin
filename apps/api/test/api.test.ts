@@ -661,3 +661,54 @@ describe('required columns', () => {
     expect((await call(owner, 'PATCH', `/weddings/${wid}/entries/${old.json.id}`, { version: old.json.version, notes: 'from Nani' })).status).toBe(200);
   });
 });
+
+describe('archive & 30-day trash', () => {
+  const DAY = 24 * 3600 * 1000;
+  it('deleted entries can be restored by a manager, with their payments', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Gate arch', side: 'groom', finalAmount: 30_000_00 });
+    await call(owner, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 1_000_00, paidOn: '2026-12-01', mode: 'cash' });
+    expect((await call(owner, 'DELETE', `/weddings/${wid}/entries/${e.json.id}`)).status).toBe(200);
+    const t = await call(groomAdmin, 'GET', `/weddings/${wid}/trash`);
+    const item = t.json.deletedEntries.find((x: any) => x.id === e.json.id);
+    expect(item).toMatchObject({ title: 'Gate arch', deletedByName: 'Priya' });
+    // A helper can't see or restore it
+    expect((await call(vikram, 'GET', `/weddings/${wid}/trash`)).json.deletedEntries.some((x: any) => x.id === e.json.id)).toBe(false);
+    expect((await call(vikram, 'POST', `/weddings/${wid}/trash/entries/${e.json.id}/restore`)).status).toBe(404);
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/trash/entries/${e.json.id}/restore`)).status).toBe(200);
+    const back = await call(owner, 'GET', `/weddings/${wid}/entries/${e.json.id}`);
+    expect(back.json.paid).toBe(1_000_00);
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/trash/entries/${e.json.id}/restore`)).status).toBe(404);
+  });
+
+  it('the other side never sees your deleted entries', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Bride side swing', side: 'bride' });
+    await call(owner, 'DELETE', `/weddings/${wid}/entries/${e.json.id}`);
+    expect((await call(groomAdmin, 'GET', `/weddings/${wid}/trash`)).json.deletedEntries.some((x: any) => x.id === e.json.id)).toBe(false);
+  });
+
+  it('owner sees archived and deleted sections and restores them', async () => {
+    const s = await call(owner, 'POST', `/weddings/${wid}/sections`, { name: 'Fireworks', type: 'expense' });
+    await call(owner, 'PATCH', `/weddings/${wid}/sections/${s.json.id}`, { archived: true });
+    let t = await call(owner, 'GET', `/weddings/${wid}/trash`);
+    expect(t.json.archivedSections.find((x: any) => x.id === s.json.id).canRestore).toBe(true);
+    await call(owner, 'PATCH', `/weddings/${wid}/sections/${s.json.id}`, { archived: false });
+    await call(owner, 'DELETE', `/weddings/${wid}/sections/${s.json.id}`);
+    t = await call(owner, 'GET', `/weddings/${wid}/trash`);
+    expect(t.json.deletedSections.some((x: any) => x.id === s.json.id)).toBe(true);
+    expect((await call(groomAdmin, 'POST', `/weddings/${wid}/trash/sections/${s.json.id}/restore`)).status).toBe(403);
+    expect((await call(owner, 'POST', `/weddings/${wid}/trash/sections/${s.json.id}/restore`)).status).toBe(200);
+    expect((await call(owner, 'GET', `/weddings/${wid}/sections/${s.json.id}`)).status).toBe(200);
+  });
+
+  it('after 30 days things are gone for good, receipts included', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Old lights', side: 'groom' });
+    await call(owner, 'DELETE', `/weddings/${wid}/entries/${e.json.id}`);
+    await store.tx((tx) => tx.update('entries', e.json.id, { deletedAt: new Date(Date.now() - 31 * DAY) }));
+    expect((await call(owner, 'GET', `/weddings/${wid}/trash`)).json.deletedEntries.some((x: any) => x.id === e.json.id)).toBe(false);
+    expect((await call(owner, 'POST', `/weddings/${wid}/trash/entries/${e.json.id}/restore`)).status).toBe(404);
+    const { purgeExpired } = await import('../src/routes/trash');
+    const r = await purgeExpired();
+    expect(r.removed).toBeGreaterThan(0);
+    expect(store.get('entries', e.json.id)).toBeUndefined();
+  });
+});

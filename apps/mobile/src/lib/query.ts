@@ -17,6 +17,7 @@ import type {
   SectionDetailDTO,
   SectionDTO,
   SectionInput,
+  TrashDTO,
   WeddingDTO,
   WeddingSummaryDTO,
 } from '@shaadi/core';
@@ -177,6 +178,17 @@ export function useInvite(w: string) {
 export function useNewInviteLink(w: string) {
   const inv = useInvalidateWedding(w);
   return useMutation({ mutationFn: (m: string) => post<{ inviteToken: string; inviteExpiresAt: string }>(`/weddings/${w}/members/${m}/invite-link`), onSuccess: inv });
+}
+
+// ── archive & trash ─────────────────────────────────────────────────────────
+export const useTrash = (w: string) => useQuery({ queryKey: ['w', w, 'trash'], queryFn: () => get<TrashDTO>(`/weddings/${w}/trash`) });
+export function useRestore(w: string) {
+  const inv = useInvalidateWedding(w);
+  return useMutation({
+    mutationFn: (x: { kind: 'entries' | 'sections' | 'archived'; id: string }) =>
+      x.kind === 'archived' ? patch(`/weddings/${w}/sections/${x.id}`, { archived: false }) : post(`/weddings/${w}/trash/${x.kind}/${x.id}/restore`),
+    onSuccess: inv,
+  });
 }
 
 // ── invitations (mine) ──────────────────────────────────────────────────────
