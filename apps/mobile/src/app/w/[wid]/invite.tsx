@@ -54,6 +54,8 @@ export default function Invite() {
       const msg = `Namaste ${m.name}! You've been added to "${wedding?.title}" on Shaadi Ledger to help plan 🌼 Log in with ${m.phone ?? 'your phone number'} to join.`;
       if (Platform.OS === 'web') {
         toast(`${m.name} invited`);
+        // Opens WhatsApp Web (or the desktop app) with the message ready to send
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank', 'noopener');
       } else {
         const wa = `whatsapp://send?text=${encodeURIComponent(msg)}`;
         if (await Linking.canOpenURL(wa).catch(() => false)) await Linking.openURL(wa);

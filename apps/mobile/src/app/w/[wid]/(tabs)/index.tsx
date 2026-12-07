@@ -17,10 +17,11 @@ function BudgetRing({ budget, committed, paid, size = 132 }: { budget: number; c
   const base = Math.max(budget, committed, 1);
   const seg = (v: number) => Math.min(1, v / base) * circ;
   return (
-    <Svg width={size} height={size} accessibilityLabel="Budget ring">
+    // Rotate the whole ring so arcs start at 12 o'clock (per-circle origin breaks on web)
+    <Svg width={size} height={size} accessibilityLabel="Budget ring" style={{ transform: [{ rotate: '-90deg' }] }}>
       <Circle cx={size / 2} cy={size / 2} r={r} stroke={c.line} strokeWidth={14} fill="none" />
-      {committed > 0 ? <Circle cx={size / 2} cy={size / 2} r={r} stroke={committed > budget && budget > 0 ? c.sindoor : c.marigold} strokeWidth={14} fill="none" strokeDasharray={`${seg(committed)} ${circ}`} strokeLinecap="round" rotation={-90} origin={`${size / 2}, ${size / 2}`} /> : null}
-      {paid > 0 ? <Circle cx={size / 2} cy={size / 2} r={r} stroke={c.mehendi} strokeWidth={14} fill="none" strokeDasharray={`${seg(paid)} ${circ}`} strokeLinecap="round" rotation={-90} origin={`${size / 2}, ${size / 2}`} /> : null}
+      {committed > 0 ? <Circle cx={size / 2} cy={size / 2} r={r} stroke={committed > budget && budget > 0 ? c.sindoor : c.marigold} strokeWidth={14} fill="none" strokeDasharray={`${seg(committed)} ${circ}`} strokeLinecap="round" /> : null}
+      {paid > 0 ? <Circle cx={size / 2} cy={size / 2} r={r} stroke={c.mehendi} strokeWidth={14} fill="none" strokeDasharray={`${seg(paid)} ${circ}`} strokeLinecap="round" /> : null}
     </Svg>
   );
 }
