@@ -157,3 +157,14 @@ describe('concurrency', () => {
     expect(again.get('users', u.id)?.name).toBe('Retried');
   });
 });
+
+describe('uuidv7', () => {
+  it('ids sort in creation order, even within one millisecond, and are valid UUIDs', async () => {
+    const { uuidv7 } = await import('../src/store/store');
+    const ids = Array.from({ length: 500 }, () => uuidv7(1_700_000_000_000));
+    expect([...ids].sort()).toEqual(ids);
+    expect(new Set(ids).size).toBe(500);
+    expect(ids[0]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(uuidv7(1_800_000_000_000) > ids[499]!).toBe(true);
+  });
+});

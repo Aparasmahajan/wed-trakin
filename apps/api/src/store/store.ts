@@ -19,7 +19,7 @@
  * Rows are never physically deleted (that would shift row numbers); a deleted row is
  * blanked and skipped on load.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { colLetter, type Cell, type SheetInfo, type SheetsApi } from './sheets';
 import { DEFAULTS, TABLES, type CellType, type TableName, type Tables } from './tables';
 
@@ -111,6 +111,38 @@ class Mutex {
 }
 
 // ── transaction ─────────────────────────────────────────────────────────────
+let lastMs = 0;
+let seq = 0;
+/**
+ * Time-ordered UUID (v7): sorting by id is sorting by creation time, even for rows
+ * made in the same millisecond (a 12-bit counter keeps them in order).
+ */
+export function uuidv7(now = Date.now()): string {
+  if (now <= lastMs) {
+    seq++;
+    if (seq > 0xfff) {
+      lastMs++;
+      seq = 0;
+    }
+  } else {
+    lastMs = now;
+    seq = 0;
+  }
+  const b = randomBytes(16);
+  const ms = lastMs;
+  b[0] = Math.floor(ms / 2 ** 40) & 0xff;
+  b[1] = Math.floor(ms / 2 ** 32) & 0xff;
+  b[2] = (ms >>> 24) & 0xff;
+  b[3] = (ms >>> 16) & 0xff;
+  b[4] = (ms >>> 8) & 0xff;
+  b[5] = ms & 0xff;
+  b[6] = 0x70 | ((seq >>> 8) & 0x0f);
+  b[7] = seq & 0xff;
+  b[8] = 0x80 | (b[8]! & 0x3f);
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 export class Tx {
   /** undo log, newest last */
   private undo: Array<() => void> = [];
@@ -126,7 +158,7 @@ export class Tx {
 
   insert<T extends TableName>(t: T, values: Insert<T>): Tables[T] {
     const tab = this.store.tab(t);
-    const row = Object.freeze({ ...DEFAULTS[t](), ...values, id: (values as { id?: string }).id ?? randomUUID() }) as unknown as AnyRow;
+    const row = Object.freeze({ ...DEFAULTS[t](), ...values, id: (values as { id?: string }).id ?? uuidv7() }) as unknown as AnyRow;
     if (tab.rows.has(row.id)) throw new Error(`Duplicate id in ${t}`);
     const num = tab.nextRow++;
     tab.rows.set(row.id, row);
