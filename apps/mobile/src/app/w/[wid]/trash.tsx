@@ -42,12 +42,13 @@ export default function Trash() {
             Hidden from everyone's lists, nothing deleted.{t.archivedSections.some((s) => !s.canRestore) ? ' Only the owner can bring them back.' : ''}
           </T>
           {t.archivedSections.map((s) => (
-            <Card key={s.id} onPress={() => router.push(`/w/${wid}/section/${s.id}`)}>
+            <Card key={s.id}>
               <Row>
                 <SectionBadge icon={s.icon} color={s.color} size={36} />
                 <T v="label" style={{ flex: 1 }}>
                   {s.name}
                 </T>
+                <Button title="Open" small kind="ghost" onPress={() => router.push(`/w/${wid}/section/${s.id}`)} />
                 {s.canRestore ? <Button title="Restore" small kind="secondary" icon="restore" onPress={() => doRestore('archived', s.id, s.name)} /> : null}
               </Row>
             </Card>
