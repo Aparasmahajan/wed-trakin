@@ -1,13 +1,13 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { entryPatchSchema, paymentInputSchema, type Side } from '@shaadi/core';
-import { canAddPayments, canCreateEntry, canEditEntry, canSeeEntry, columnAccess } from '@shaadi/permissions';
+import { entryPatchSchema, formatINR, paymentInputSchema, type EntryHistoryDTO, type Side } from '@shaadi/core';
+import { canAddPayments, canCreateEntry, canEditEntry, canSeeEntry, canSeePayments, columnAccess } from '@shaadi/permissions';
 import { store } from '../store';
 import { membersByIds, withWedding, type WVars, type WeddingCtx } from '../context';
 import { canAddReceipts, canDeleteReceipt, canSeeReceipts, entryCtx, loadAttachments, loadEntries, loadPayments, logActivity, projectEntry, syncExpenseStatus } from '../data';
 import { files, MAX_FILE_BYTES, sniffType } from '../files';
 import { ApiError, forbidden, notFound, parseBody } from '../lib';
-import { validateEntryWrite } from './sections';
+import { FIELD_TO_COLUMN, validateEntryWrite } from './sections';
 
 export const entryRoutes = new Hono<{ Variables: WVars }>();
 entryRoutes.use('*', withWedding);
@@ -235,4 +235,59 @@ entryRoutes.delete('/attachments/:aid', async (c) => {
   // The row stays for the activity log; the file itself is gone
   await files.remove(a.id);
   return c.json(fullDTO(w, e.id));
+});
+
+// ── history ─────────────────────────────────────────────────────────────────
+const SIDE_TEXT: Record<string, string> = { bride: 'Bride side', groom: 'Groom side', shared: 'Shared' };
+const humanize = (v: string) => v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ');
+
+/** Who did what to this entry, newest first, cut down to what the viewer may see. */
+entryRoutes.get('/:eid/history', (c) => {
+  const w = c.get('w');
+  const { e, acc } = visibleEntry(w, c.req.param('eid'));
+  const cols = new Map(store.find('columns', (x) => x.sectionId === e.sectionId).map((x) => [x.key, x]));
+  const seePayments = canSeePayments(acc);
+  const seeReceipts = canSeeReceipts(w, acc, entryCtx(e));
+
+  const show = (key: string, v: unknown): string => {
+    if (v === null || v === undefined || v === '') return '—';
+    const type = cols.get(key)?.type;
+    if (key === 'side') return SIDE_TEXT[String(v)] ?? String(v);
+    if (key === 'function_id') return store.get('functions', String(v))?.name ?? 'A function';
+    if (key === 'assignee_ids') return Array.isArray(v) && v.length ? v.map((id) => store.get('members', String(id))?.name ?? 'Someone').join(', ') : 'Nobody';
+    if (key === 'status') return humanize(String(v));
+    if (type === 'currency' && typeof v === 'number') return formatINR(v);
+    if (type === 'checkbox') return v ? 'Yes' : 'No';
+    return String(v);
+  };
+
+  const rows = store
+    .find('activity', (a) => a.weddingId === w.wedding.id && ((a.entity === 'entry' && a.entityId === e.id) || ((a.entity === 'payment' || a.entity === 'attachment') && (a.meta as { entryId?: string }).entryId === e.id)))
+    // Newest first; reverse() first so same-millisecond events keep their order
+    .reverse()
+    .sort((x, y) => y.at.getTime() - x.at.getTime());
+
+  const out: EntryHistoryDTO[] = [];
+  for (const a of rows) {
+    if (a.entity === 'payment' && !seePayments) continue;
+    if (a.entity === 'attachment' && !seeReceipts) continue;
+    const item: EntryHistoryDTO = { id: a.id, at: a.at.toISOString(), actorName: store.get('members', a.actorMemberId)?.name ?? 'Someone', action: a.action, entity: a.entity, summary: a.summary };
+    if (a.entity === 'entry' && a.action === 'update' && a.diff) {
+      const changes = Object.entries(a.diff as Record<string, { from: unknown; to: unknown }>)
+        .map(([field, d]) => {
+          // splitBridePct travels with the side column
+          const key = FIELD_TO_COLUMN[field] ?? field;
+          if (columnAccess(acc, key) === 'hidden' || (!FIELD_TO_COLUMN[field] && !cols.has(key))) return null;
+          const label = field === 'splitBridePct' ? "Bride's share" : (cols.get(key)?.label ?? humanize(field));
+          const fmt = (v: unknown) => (field === 'splitBridePct' && typeof v === 'number' ? `${v}%` : show(key, v));
+          return { field, label, from: fmt(d?.from), to: fmt(d?.to) };
+        })
+        .filter((x): x is NonNullable<typeof x> => !!x && x.from !== x.to);
+      // Every change was to something they can't see: leave the event out altogether
+      if (!changes.length) continue;
+      item.changes = changes;
+    }
+    out.push(item);
+  }
+  return c.json(out);
 });

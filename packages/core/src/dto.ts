@@ -216,6 +216,17 @@ export interface ActivityDTO {
   at: string;
 }
 
+/** One event in an entry's history. `changes` only lists fields the viewer may see. */
+export interface EntryHistoryDTO {
+  id: string;
+  at: string;
+  actorName: string;
+  action: string;
+  entity: string;
+  summary: string;
+  changes?: Array<{ field: string; label: string; from: string; to: string }>;
+}
+
 /** Archived sections and the 30-day trash, as one viewer may see and restore them. */
 export interface TrashDTO {
   days: number;

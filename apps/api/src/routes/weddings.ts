@@ -205,6 +205,8 @@ weddingScoped.get('/activity', async (c) => {
   const w = c.get('w');
   const rows = store
     .find('activity', (a) => a.weddingId === w.wedding.id)
+    // Newest first; reverse() first so same-millisecond events keep their order
+    .reverse()
     .sort((x, y) => y.at.getTime() - x.at.getTime())
     .slice(0, 200)
     .map((a) => ({ a, actor: store.get('members', a.actorMemberId)?.name ?? 'Someone' }));

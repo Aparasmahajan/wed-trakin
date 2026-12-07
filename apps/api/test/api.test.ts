@@ -712,3 +712,35 @@ describe('archive & 30-day trash', () => {
     expect(store.get('entries', e.json.id)).toBeUndefined();
   });
 });
+
+describe('entry history', () => {
+  it('shows who changed what, without money for people who cannot see money', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Rangoli', side: 'groom', finalAmount: 5_000_00 });
+    const u1 = await call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: e.json.version, title: 'Rangoli at gate', finalAmount: 6_500_00 });
+    const u2 = await call(owner, 'PATCH', `/weddings/${wid}/entries/${e.json.id}`, { version: u1.json.version, finalAmount: 7_000_00 });
+    expect(u2.status).toBe(200);
+    await call(owner, 'POST', `/weddings/${wid}/entries/${e.json.id}/payments`, { amount: 1_000_00, paidOn: '2026-12-02', mode: 'cash' });
+
+    const o = await call(owner, 'GET', `/weddings/${wid}/entries/${e.json.id}/history`);
+    expect(o.json.map((x: any) => `${x.entity}:${x.action}`)).toEqual(['payment:create', 'entry:update', 'entry:update', 'entry:create']);
+    const first = o.json[2];
+    expect(first.actorName).toBe('Priya');
+    expect(first.changes).toEqual(
+      expect.arrayContaining([
+        { field: 'title', label: 'Item / Vendor', from: 'Rangoli', to: 'Rangoli at gate' },
+        { field: 'finalAmount', label: 'Final amount', from: '₹5,000', to: '₹6,500' },
+      ]),
+    );
+
+    const v = await call(vikram, 'GET', `/weddings/${wid}/entries/${e.json.id}/history`);
+    // Only the title change and the creation: no amounts, no payment, no money-only edit
+    expect(v.json.map((x: any) => `${x.entity}:${x.action}`)).toEqual(['entry:update', 'entry:create']);
+    expect(v.json[0].changes).toEqual([{ field: 'title', label: 'Item / Vendor', from: 'Rangoli', to: 'Rangoli at gate' }]);
+    expect(JSON.stringify(v.json)).not.toContain('₹');
+  });
+
+  it('history of an entry you cannot see is not found', async () => {
+    const e = await call(owner, 'POST', `/weddings/${wid}/sections/${decor}/entries`, { title: 'Bride haldi decor', side: 'bride' });
+    expect((await call(groomAdmin, 'GET', `/weddings/${wid}/entries/${e.json.id}/history`)).status).toBe(404);
+  });
+});

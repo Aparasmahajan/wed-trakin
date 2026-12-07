@@ -4,6 +4,7 @@ import { Alert, Platform, View } from 'react-native';
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated';
 import { EntryForm } from '../../../../components/EntryForm';
 import { openReceipt, Receipts } from '../../../../components/Receipts';
+import { EntryHistory } from '../../../../components/EntryHistory';
 import { BudgetBar, LoadingScreen, useToast } from '../../../../components/motion';
 import { Button, Card, Divider, ErrorNote, IconButton, Money, Pill, Row, Screen, SidePill, StatusPill, T } from '../../../../components/ui';
 import { fmtDate, useMe } from '../../../../lib/hooks';
@@ -205,6 +206,7 @@ export default function EntryScreen() {
       ) : null}
 
       <Receipts wid={wid} entry={e} refresh={refresh} />
+      <EntryHistory wid={wid} entryId={e.id} />
     </Screen>
   );
 }

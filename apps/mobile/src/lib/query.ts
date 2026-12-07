@@ -4,6 +4,7 @@ import type {
   CreateWeddingInput,
   DashboardDTO,
   EntryDTO,
+  EntryHistoryDTO,
   EntryInput,
   FunctionDTO,
   FunctionInput,
@@ -179,6 +180,9 @@ export function useNewInviteLink(w: string) {
   const inv = useInvalidateWedding(w);
   return useMutation({ mutationFn: (m: string) => post<{ inviteToken: string; inviteExpiresAt: string }>(`/weddings/${w}/members/${m}/invite-link`), onSuccess: inv });
 }
+
+export const useEntryHistory = (w: string, e: string, enabled: boolean) =>
+  useQuery({ queryKey: ['w', w, 'history', e], queryFn: () => get<EntryHistoryDTO[]>(`/weddings/${w}/entries/${e}/history`), enabled });
 
 // ── archive & trash ─────────────────────────────────────────────────────────
 export const useTrash = (w: string) => useQuery({ queryKey: ['w', w, 'trash'], queryFn: () => get<TrashDTO>(`/weddings/${w}/trash`) });
